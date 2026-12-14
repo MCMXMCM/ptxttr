@@ -37,7 +37,7 @@ export function canonicalHomeFeedURL(urlLike) {
 }
 
 /**
- * Anonymous guest-v2 pages do not run the full document router, so feed sort
+ * Anonymous guest pages do not run the full document router, so feed sort
  * changes must be expressed on a real document request. Keep display-only
  * query state (for example the negotiated ASCII width), but replace any stale
  * viewer preferences with the one server preference needed for this request.

@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ const tinyPNG = "\x89PNG\r\n\x1a\n" + "00000000000"
 
 func writeProfilePicture(t *testing.T, srv *Server, pubkey, pictureURL string) {
 	t.Helper()
+	srv.allowPrivateAvatarHosts = true
 	body := map[string]string{"picture": pictureURL, "name": "alice"}
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -266,6 +268,43 @@ func TestHandleAvatarRetriesUpstream503ThenSucceeds(t *testing.T) {
 	}
 	if hits.Load() != 3 {
 		t.Fatalf("upstream hits = %d, want 3 (two 503 then 200)", hits.Load())
+	}
+}
+
+func TestHandleAvatarBlocksPrivateAndLoopbackSSRF(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte(tinyPNG))
+	}))
+	t.Cleanup(upstream.Close)
+
+	srv, _ := testServer(t)
+	pubkey := "ssrf-test"
+	pictureURL := upstream.URL + "/secret.png"
+	writeProfilePicture(t, srv, pubkey, pictureURL)
+	srv.allowPrivateAvatarHosts = false
+
+	rr := httptest.NewRecorder()
+	srv.handleAvatar(rr, httptest.NewRequest(http.MethodGet, "/avatar/"+pubkey+"?v="+avatarFingerprint(pictureURL), nil))
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 for loopback avatar URL", rr.Code)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("loopback upstream hit %d times, want 0 (SSRF guard must block before dialing)", hits.Load())
+	}
+
+	// Verify AWS metadata / link-local IP is blocked by isBlockedAvatarIP.
+	for _, raw := range []string{"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fc00::1"} {
+		if !isBlockedAvatarIP(net.ParseIP(raw)) {
+			t.Fatalf("isBlockedAvatarIP(%q) = false, want true", raw)
+		}
+	}
+	for _, raw := range []string{"1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"} {
+		if isBlockedAvatarIP(net.ParseIP(raw)) {
+			t.Fatalf("isBlockedAvatarIP(%q) = true, want false", raw)
+		}
 	}
 }
 

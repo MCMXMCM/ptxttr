@@ -80,11 +80,16 @@ async function hydrateStoredAccountProfiles() {
 }
 
 document.addEventListener("click", async (event) => {
+  if (!(event.target instanceof Element)) return;
   const switchButton = event.target.closest("[data-account-switcher-root] [data-switch-account]");
   if (switchButton) {
-    switchToStoredSigningAccount(switchButton.getAttribute("data-switch-account"));
-    await clearSessionScopedCaches();
-    window.location.href = sessionFeedURL();
+    try {
+      switchToStoredSigningAccount(switchButton.getAttribute("data-switch-account"));
+      await clearSessionScopedCaches();
+      window.location.href = sessionFeedURL();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not switch account.");
+    }
     return;
   }
   const removeButton = event.target.closest("[data-account-switcher-root] [data-remove-account]");

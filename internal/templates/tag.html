@@ -4,7 +4,6 @@
   {{template "tag_main" .}}
   {{template "right_rail_static" .}}
 </div>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/layout.js"}}"></script>
 {{template "document_end" .}}
 {{end}}
 
@@ -26,13 +25,7 @@
         {{end}}
       </p>
     {{end}}
-    <p class="muted">Notes on this page are from this server’s local cache, filtered by NIP-12 <code>t</code> tags (hashtag index). Notes that only include <code>#</code> in the body without a matching <code>t</code> tag will not appear here.</p>
-    {{if and (gt .OldestCachedAt 0) (gt .LatestCachedAt 0)}}
-      <p class="muted search-cache-window">Cache window for this scope: <strong>{{formatDate .OldestCachedAt}}</strong> to <strong>{{formatDate .LatestCachedAt}}</strong>.</p>
-    {{else}}
-      <p class="muted search-cache-window">Cache window is still warming for this scope.</p>
-    {{end}}
-    <p class="muted">Showing notes tagged <strong>#{{.Tag}}</strong> in {{.ScopeLabel}}.</p>
+    <p class="muted">Cached notes tagged <strong>#{{.Tag}}</strong> in {{.ScopeLabel}} (NIP-12 <code>t</code> tags){{if and (gt .OldestCachedAt 0) (gt .LatestCachedAt 0)}} · {{formatDate .OldestCachedAt}} – {{formatDate .LatestCachedAt}}{{end}}.</p>
   </section>
 
   <section class="feed search-results" data-feed data-tag-results>

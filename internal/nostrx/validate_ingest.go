@@ -76,7 +76,7 @@ func validateHTTPAPIIngestShape(event Event) error {
 	}
 	if event.Kind == KindProfileMetadata {
 		var asObject map[string]any
-		if err := json.Unmarshal([]byte(event.Content), &asObject); err != nil {
+		if err := json.Unmarshal([]byte(event.Content), &asObject); err != nil || asObject == nil {
 			return errors.New("kind 0 content must be valid JSON")
 		}
 	}

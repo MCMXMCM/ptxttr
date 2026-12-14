@@ -80,17 +80,31 @@ function applyRelayInfoToCard(card, relay, info) {
   const nipsNode = card.querySelector("[data-relay-nips]");
   if (nipsNode instanceof HTMLElement) {
     const nips = relayNIPLabels(info.supported_nips);
-    nipsNode.replaceChildren(...nips.map((label) => {
-      const chip = document.createElement("span");
-      chip.className = "relay-card-nip";
-      chip.textContent = label;
-      return chip;
-    }));
-    nipsNode.hidden = nips.length === 0;
+    if (nips.length === 0) {
+      nipsNode.replaceChildren();
+      nipsNode.hidden = true;
+    } else {
+      const details = document.createElement("details");
+      details.className = "relay-card-nips-details";
+      const summary = document.createElement("summary");
+      summary.className = "relay-card-nips-summary muted";
+      summary.textContent = `${nips.length} NIP${nips.length === 1 ? "" : "s"}`;
+      const list = document.createElement("span");
+      list.className = "relay-card-nips-list";
+      list.append(...nips.map((label) => {
+        const chip = document.createElement("span");
+        chip.className = "relay-card-nip";
+        chip.textContent = label;
+        return chip;
+      }));
+      details.append(summary, list);
+      nipsNode.replaceChildren(details);
+      nipsNode.hidden = false;
+    }
   }
   const icon = String(info.icon || "").trim();
   const iconNode = card.querySelector("[data-relay-icon]");
-  const iconURL = safeImageURL(icon, relay);
+  const iconURL = icon && safeImageURL(icon, relay);
   if (iconNode instanceof HTMLElement && iconURL) {
     iconNode.textContent = "";
     const image = document.createElement("img");
@@ -122,7 +136,6 @@ function relayNIPLabels(raw) {
     .map((nip) => Number.parseInt(`${nip}`, 10))
     .filter((nip) => Number.isFinite(nip) && nip >= 0))]
     .sort((a, b) => a - b)
-    .slice(0, 12)
     .map((nip) => `NIP-${nip}`);
 }
 

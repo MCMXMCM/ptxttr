@@ -22,17 +22,14 @@ func (s *Server) defaultLoggedOutThreadAuthorMembership(ctx context.Context) aut
 
 // cachedDefaultLoggedOutAuthorMembership is deliberately cache-only. Anonymous
 // HTTP requests may read the small durable resolved-author record, but they do
-// not run the recursive follow-graph query or trigger relay hydration. The seed
-// crawler refreshes both guest scopes when its locally materialized graph grows.
+// not run the recursive follow-graph query or trigger relay hydration. The cached graph also serves cold starts before the first publication.
 func (s *Server) cachedDefaultLoggedOutAuthorMembership(ctx context.Context, depth int) authorMembership {
 	seed, err := nostrx.DecodeIdentifier(defaultLoggedOutWOTSeedNPub)
 	if err != nil || seed == "" || s == nil || s.store == nil {
 		return newAuthorMembership(nil)
 	}
-	if s.cfg.GuestSliceV2Enabled {
-		if view := s.currentGuestSliceView(ctx); view != nil {
-			return view.membership(depth)
-		}
+	if view := s.currentGuestSliceView(ctx); view != nil {
+		return view.membership(depth)
 	}
 	authors, _, ok := s.cachedResolvedAuthors(ctx, seed, webOfTrustOptions{Enabled: true, Depth: depth})
 	if !ok {
@@ -143,20 +140,6 @@ func (s *Server) anonymousProfileAllowed(ctx context.Context, pubkey string) boo
 
 func (s *Server) renderAnonymousScopeNotFound(w http.ResponseWriter, r *http.Request, title, heading, message string) {
 	w.Header().Set("X-Ptxt-Route-Status", string(ThreadRenderNotFound))
-	if title == "Thread" {
-		s.renderNotFound(w, "error_shell", ThreadErrorShellData{
-			ThreadPageData: ThreadPageData{
-				BasePageData: s.basePageData(r, "Thread", "thread", "feed-shell"),
-				Profiles:     map[string]nostrx.Profile{},
-			},
-			ErrorPanelCopy: ErrorPanelCopy{
-				Heading:    heading,
-				Message:    message,
-				ThreadRail: true,
-			},
-		})
-		return
-	}
 	s.renderNotFound(w, "error_shell", ErrorPageData{
 		BasePageData: s.basePageData(r, title, "feed", "feed-shell"),
 		ErrorPanelCopy: ErrorPanelCopy{

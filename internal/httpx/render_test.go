@@ -606,22 +606,10 @@ func TestAsciiTemplatesExecute(t *testing.T) {
 		!strings.Contains(longNoteHTML, `ascii-ssr-desktop-only`) {
 		t.Fatalf("long note first paint did not render responsive collapse controls: %s", longNoteHTML)
 	}
-	mediaOnStart := strings.Index(longNoteHTML, `ascii-ssr-media-mode ascii-ssr-media-on`)
-	mediaOffStart := strings.Index(longNoteHTML, `ascii-ssr-media-mode ascii-ssr-media-off`)
-	if mediaOnStart < 0 || mediaOffStart <= mediaOnStart {
-		t.Fatalf("long note first paint omitted media-mode variants: %s", longNoteHTML)
+	if strings.Contains(longNoteHTML, "ascii-ssr-media-mode") {
+		t.Fatal("text-only note duplicated for the image preference")
 	}
-	mediaBodyOnOffset := strings.Index(longNoteHTML[mediaOffStart:], `ascii-ssr-media-mode ascii-ssr-media-on`)
-	if mediaBodyOnOffset < 0 {
-		t.Fatalf("long note first paint omitted media-on body variant: %s", longNoteHTML)
-	}
-	mediaBodyOnStart := mediaOffStart + mediaBodyOnOffset
-	mediaBodyOffOffset := strings.Index(longNoteHTML[mediaBodyOnStart:], `ascii-ssr-media-mode ascii-ssr-media-off`)
-	if mediaBodyOffOffset < 0 {
-		t.Fatalf("long note first paint omitted media-off body variant: %s", longNoteHTML)
-	}
-	mediaOnHTML := longNoteHTML[mediaBodyOnStart : mediaBodyOnStart+mediaBodyOffOffset]
-	if got := strings.Count(mediaOnHTML, `<span class="ascii-line">| wrapped note content`); got != collapsedFeedNoteLines {
+	if got := strings.Count(longNoteHTML, `<span class="ascii-line">| wrapped note content`); got != collapsedFeedNoteLines {
 		t.Fatalf("long note first paint rendered %d body rows, want %d: %s", got, collapsedFeedNoteLines, longNoteHTML)
 	}
 

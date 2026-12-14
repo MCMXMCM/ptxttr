@@ -4,10 +4,10 @@ import { test, expect } from "@playwright/test";
 const NOTE_ID = "d".repeat(64);
 const AUTHOR_ID = "e".repeat(64);
 
-test("v2 guest feed sort loads the selected server document", async ({ page }, testInfo) => {
+test("guest feed sort loads the selected server document", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "chromium-no-js", "requires JavaScript to change the sort");
   await page.goto("/");
-  test.skip(await page.locator("body").getAttribute("data-guest-v2") !== "1", "requires PTXT_GUEST_SLICE_V2=1");
+  await expect(page.locator("body")).toHaveAttribute("data-guest-document", "1");
 
   const documentRequest = page.waitForRequest((request) => {
     const url = new URL(request.url());
@@ -21,7 +21,7 @@ test("v2 guest feed sort loads the selected server document", async ({ page }, t
   await expect(page).toHaveURL(/\/$/);
 });
 
-test("v2 guest eagerly loads a saved default tree on a new thread document", async ({ page }, testInfo) => {
+test("guest eagerly loads a saved default tree on a new thread document", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "chromium-no-js", "requires JavaScript preference bootstrap");
   const seed = await page.request.post("/debug/seed-thread-wot");
   expect(seed.ok()).toBeTruthy();
@@ -31,7 +31,7 @@ test("v2 guest eagerly loads a saved default tree on a new thread document", asy
     localStorage.setItem("ptxt_thread_render_mode", "tree");
   });
   await page.goto(`/thread/${payload.root_id}`);
-  test.skip(await page.locator("body").getAttribute("data-guest-v2") !== "1", "requires PTXT_GUEST_SLICE_V2=1");
+  await expect(page.locator("body")).toHaveAttribute("data-guest-document", "1");
 
   await expect(page.locator("html")).toHaveAttribute("data-ptxt-thread-view", "tree");
   await expect(page.locator("#thread-tree-view [data-thread-tree-note]").first()).toBeVisible({ timeout: 15_000 });
@@ -39,7 +39,21 @@ test("v2 guest eagerly loads a saved default tree on a new thread document", asy
   await expect(page.locator("#thread-focus")).toBeHidden();
 });
 
-test("v2 guest thread-to-profile navigation stays complete and relay-free", async ({ page, request }) => {
+test("the first tap on a guest gallery opens the selected image before idle enhancement", async ({ page, request, baseURL }, testInfo) => {
+  test.skip(testInfo.project.use.javaScriptEnabled === false, "the image viewer requires JavaScript");
+  await page.addInitScript(() => { window.requestIdleCallback = () => 1; });
+  const images = ["first", "second"].map(key => new URL(`/static/img/ascritch.png?${key}`, baseURL).href);
+  const id = "a123".repeat(16);
+  const seeded = await request.post(`/debug/seed-note?id=${id}&content=${encodeURIComponent(images.join(" "))}`);
+  expect(seeded.ok()).toBeTruthy();
+  await page.goto(`/thread/${id}`);
+  const grid = page.locator("#thread-focus .note-media-grid:visible");
+  await expect(grid).not.toHaveAttribute("data-media-grid-bound", "1");
+  await grid.getByRole("button", { name: "Open media 2 of 2" }).click();
+  await expect(page.locator("dialog[open] img")).toHaveAttribute("src", images[1]);
+});
+
+test("guest thread-to-profile navigation stays complete and relay-free", async ({ page, request }) => {
   const seeded = await request.post(`/debug/seed-note?id=${NOTE_ID}&pubkey=${AUTHOR_ID}`);
   expect(seeded.ok()).toBeTruthy();
 
@@ -47,14 +61,14 @@ test("v2 guest thread-to-profile navigation stays complete and relay-free", asyn
   let webSockets = 0;
   page.on("request", (browserRequest) => {
     const url = new URL(browserRequest.url());
-    if (url.pathname === "/api/profiles" || url.pathname === "/api/reaction-stats" || url.pathname === "/api/reply-counts") {
+    if (url.pathname === "/api/profiles" || url.pathname === "/api/reaction-stats") {
       metadataFanout.push(url.pathname);
     }
   });
   page.on("websocket", () => { webSockets += 1; });
 
   const threadResponse = await page.goto(`/thread/${NOTE_ID}`);
-  test.skip(await page.locator("body").getAttribute("data-guest-v2") !== "1", "requires PTXT_GUEST_SLICE_V2=1");
+  await expect(page.locator("body")).toHaveAttribute("data-guest-document", "1");
   expect(threadResponse?.headers()["x-ptxt-route-status"]).toBe("ready");
   await expect(page.locator(`#note-${NOTE_ID}`)).toContainText("e2e seeded note");
   await expect(page.locator("[data-thread-route-pending], [data-retro-loader-type='thread']")).toHaveCount(0);
@@ -75,14 +89,14 @@ test("v2 guest thread-to-profile navigation stays complete and relay-free", asyn
   expect(webSockets).toBe(0);
 });
 
-test("v2 guest prefetches a thread page's profile link the viewer hovers", async ({ page, request }, testInfo) => {
+test("guest prefetches a thread page's profile link the viewer hovers", async ({ page, request }, testInfo) => {
   test.skip(testInfo.project.name === "chromium-no-js", "prefetch rules are added by JavaScript");
   test.skip(Boolean(testInfo.project.use.isMobile), "touch devices do not hover");
   const seeded = await request.post(`/debug/seed-note?id=${NOTE_ID}&pubkey=${AUTHOR_ID}`);
   expect(seeded.ok()).toBeTruthy();
 
   await page.goto(`/thread/${NOTE_ID}`);
-  test.skip(await page.locator("body").getAttribute("data-guest-v2") !== "1", "requires PTXT_GUEST_SLICE_V2=1");
+  await expect(page.locator("body")).toHaveAttribute("data-guest-document", "1");
 
   const prefetch = page.waitForRequest((browserRequest) => {
     const headers = browserRequest.headers();

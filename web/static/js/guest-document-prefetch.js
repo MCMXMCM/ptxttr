@@ -87,7 +87,7 @@ function cancelPrefetchOnLeave(event) {
 }
 
 export function initGuestDocumentPrefetch() {
-	if (!document.body?.dataset?.guestV2 || constrainedConnection()) return;
+	if (!document.body?.dataset?.guestDocument || constrainedConnection()) return;
 	if (speculationRulesHonored()) {
 		const script = document.createElement("script");
 		script.type = "speculationrules";

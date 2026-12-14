@@ -123,12 +123,3 @@ func wotDepthFromRequest(r *http.Request) (set bool, value string) {
 func effectiveThreadWoTEnabled(_ *http.Request, globalEnabled bool) bool {
 	return globalEnabled
 }
-
-func parseBool01(raw string) bool {
-	switch strings.TrimSpace(strings.ToLower(raw)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}

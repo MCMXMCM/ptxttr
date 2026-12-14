@@ -237,57 +237,6 @@ func (s *Store) ReactionStatsByNoteIDs(ctx context.Context, noteIDs []string, vi
 	return out, viewer, nil
 }
 
-// MaxReactionReactorsList caps ReactionReactorsByNoteID fetches (API list modal).
-const MaxReactionReactorsList = 500
-
-// ReactionReactorRow is one reactor's latest vote on a single note.
-type ReactionReactorRow struct {
-	ReactorPubkey string
-	Polarity      int // 1 up, -1 down
-}
-
-// ReactionReactorsByNoteID returns latest reactor rows for noteID (canonical hex), ordered
-// upvotes first then pubkey, capped at limit (default MaxReactionReactorsList). truncated
-// is true when more than cap rows exist in the aggregate table.
-func (s *Store) ReactionReactorsByNoteID(ctx context.Context, noteID string, limit int) ([]ReactionReactorRow, bool, error) {
-	noteID = nostrx.CanonicalHex64(strings.TrimSpace(noteID))
-	if noteID == "" {
-		return nil, false, nil
-	}
-	if limit <= 0 || limit > MaxReactionReactorsList {
-		limit = MaxReactionReactorsList
-	}
-	fetch := limit + 1
-	rows, err := s.db.QueryContext(ctx, `SELECT reactor_pubkey, polarity FROM note_reaction_latest
-		WHERE note_id = ?
-		ORDER BY polarity DESC, reactor_pubkey ASC
-		LIMIT ?`, noteID, fetch)
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []ReactionReactorRow
-	for rows.Next() {
-		var pk string
-		var pol int
-		if err := rows.Scan(&pk, &pol); err != nil {
-			return nil, false, err
-		}
-		out = append(out, ReactionReactorRow{
-			ReactorPubkey: nostrx.CanonicalHex64(pk),
-			Polarity:      pol,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-	truncated := len(out) > limit
-	if truncated {
-		out = out[:limit]
-	}
-	return out, truncated, nil
-}
-
 // ReactionRollupRow is one target note with deduped reactor count for notification rollups.
 type ReactionRollupRow struct {
 	NoteID       string

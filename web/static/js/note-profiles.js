@@ -6,8 +6,8 @@ import { noteMainBodySourceText } from "./note-references.js";
 import { avatarRetryURL, isFallbackProfileLabel, preferredAvatarURL, profileAvatarURLsMatch } from "./profile-parse.js";
 import { briefBioText } from "./thread-render-helpers.js";
 import { normalizePubkey } from "./relay-utils.js";
-import { fetchWithSession } from "./session.js";
-import { setAvatarImageSource } from "./avatar-cache.js";
+import { fetchWithSession, shortPubkey } from "./session.js";
+import { setAvatarImageSource } from "./render-utils.js";
 import {
   PROFILE_MEMORY_CACHE_UPDATED_EVENT,
   cachedProfiles,

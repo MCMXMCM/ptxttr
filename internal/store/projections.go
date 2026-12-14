@@ -48,9 +48,6 @@ type HydrationTarget struct {
 	Priority   int
 }
 
-// EntityTypeSeedContact queues pubkeys for background WoT seed graph BFS.
-const EntityTypeSeedContact = "seedContact"
-
 // EntityTypeKnownViewer queues pubkeys that have signed in for background crawl.
 const EntityTypeKnownViewer = "knownViewer"
 
@@ -215,9 +212,6 @@ func (s *Store) RebuildProjections(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM mute_list_pubkeys`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM relay_hints_cache`); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM relay_hints_ranked`); err != nil {
 		return err
 	}
@@ -257,9 +251,6 @@ func (s *Store) RebuildProjections(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.clearRelayHintsBestEffort()
-	s.clearProfileSummariesBestEffort()
-	s.clearReplyStatsBestEffort()
 	if s.sidecar != nil {
 		s.sidecar.purgeAll()
 	}
@@ -1078,18 +1069,10 @@ func (s *Store) relayHintSetFromSQLite(ctx context.Context, pubkey string) (Rela
 		set, decodeErr := decodeRelayHintSet(rawWrite, rawRead, rawAll)
 		return set, true, decodeErr
 	}
-	if err != sql.ErrNoRows {
-		return RelayHintSet{}, false, err
+	if err == sql.ErrNoRows {
+		return RelayHintSet{}, false, nil
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT relays_json FROM relay_hints_cache WHERE pubkey = ?`, pubkey).Scan(&rawAll)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return RelayHintSet{}, false, nil
-		}
-		return RelayHintSet{}, false, err
-	}
-	set, decodeErr := decodeRelayHintSet("", "", rawAll)
-	return set, true, decodeErr
+	return RelayHintSet{}, false, err
 }
 
 func (s *Store) relayHintSetsFromSQLite(ctx context.Context, pubkeys []string) (map[string]RelayHintSet, error) {
@@ -1127,38 +1110,7 @@ func (s *Store) relayHintSetsFromSQLite(ctx context.Context, pubkeys []string) (
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	missing := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if _, ok := out[key]; !ok {
-			missing = append(missing, key)
-		}
-	}
-	if len(missing) == 0 {
-		return out, nil
-	}
-	fallbackQuery := fmt.Sprintf(`SELECT pubkey, relays_json FROM relay_hints_cache WHERE pubkey IN (%s)`, placeholders(len(missing)))
-	fallbackArgs := make([]any, 0, len(missing))
-	for _, key := range missing {
-		fallbackArgs = append(fallbackArgs, key)
-	}
-	fallbackRows, err := s.db.QueryContext(ctx, fallbackQuery, fallbackArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = fallbackRows.Close() }()
-	for fallbackRows.Next() {
-		var pubkey string
-		var rawAll string
-		if err := fallbackRows.Scan(&pubkey, &rawAll); err != nil {
-			return nil, err
-		}
-		set, err := decodeRelayHintSet("", "", rawAll)
-		if err != nil {
-			return nil, err
-		}
-		out[pubkey] = set
-	}
-	return out, fallbackRows.Err()
+	return out, nil
 }
 
 func (s *Store) putRelayHintsBestEffort(snapshots []RelayHintSnapshot) {
@@ -1429,91 +1381,6 @@ func (s *Store) StaleHydrationBatch(ctx context.Context, entityType string, now 
 		out = append(out, target)
 	}
 	return out, rows.Err()
-}
-
-// StaleSeedContactBatch returns seedContact hydration rows that are due for
-// work and have fail_count strictly less than maxFailExclusive. When
-// maxFailExclusive <= 0, a default of 12 is used so repeatedly failing contacts
-// are temporarily excluded until re-touched via TouchSeedContactFrontier.
-func (s *Store) StaleSeedContactBatch(ctx context.Context, now int64, limit int, maxFailExclusive int) ([]HydrationTarget, error) {
-	if now <= 0 {
-		now = time.Now().Unix()
-	}
-	if limit <= 0 {
-		limit = 32
-	}
-	if maxFailExclusive <= 0 {
-		maxFailExclusive = 12
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT entity_type, entity_id, priority
-		FROM hydration_state
-		WHERE entity_type = ? AND (next_retry_at = 0 OR next_retry_at <= ?)
-		AND fail_count < ?
-		ORDER BY priority DESC, last_success_at ASC, last_attempt_at ASC
-		LIMIT ?`, EntityTypeSeedContact, now, maxFailExclusive, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []HydrationTarget
-	for rows.Next() {
-		var target HydrationTarget
-		if err := rows.Scan(&target.EntityType, &target.EntityID, &target.Priority); err != nil {
-			return nil, err
-		}
-		out = append(out, target)
-	}
-	return out, rows.Err()
-}
-
-// TouchSeedContactFrontier upserts seedContact rows, resetting retry state so
-// rediscovered pubkeys are eligible for background hydration again.
-func (s *Store) TouchSeedContactFrontier(ctx context.Context, pubkeys []string, priority int) error {
-	if s == nil || len(pubkeys) == 0 {
-		return nil
-	}
-	targets := make([]HydrationTarget, 0, len(pubkeys))
-	seen := make(map[string]bool, len(pubkeys))
-	for _, pk := range pubkeys {
-		if pk == "" || seen[pk] {
-			continue
-		}
-		seen[pk] = true
-		targets = append(targets, HydrationTarget{
-			EntityType: EntityTypeSeedContact,
-			EntityID:   pk,
-			Priority:   priority,
-		})
-	}
-	ordered := NormalizeHydrationTargets(targets)
-	if len(ordered) == 0 {
-		return nil
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO hydration_state(
-			entity_type, entity_id, status, last_attempt_at, last_success_at, next_retry_at, fail_count, priority
-		) VALUES (?, ?, 'pending', 0, 0, 0, 0, ?)
-		ON CONFLICT(entity_type, entity_id) DO UPDATE SET
-			priority = MAX(hydration_state.priority, excluded.priority),
-			fail_count = 0,
-			next_retry_at = 0,
-			status = 'pending'`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = stmt.Close() }()
-	for _, target := range ordered {
-		if _, err := stmt.ExecContext(ctx, target.EntityType, target.EntityID, target.Priority); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 // TouchKnownViewer records a signed-in viewer for background crawl.
@@ -1806,17 +1673,18 @@ func (s *Store) countDirectReplies(ctx context.Context, noteID string) (int, err
 	return directReplies, err
 }
 
-func (s *Store) descendantCount(ctx context.Context, rootID string) (int, error) {
+func (s *Store) descendantStats(ctx context.Context, rootID string) (int, int64, error) {
 	var total int
-	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE descendants(note_id) AS (
-			SELECT note_id FROM note_links WHERE parent_id = ? AND note_id != parent_id
+	var lastReplyAt int64
+	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE descendants(note_id, created_at) AS (
+			SELECT note_id, created_at FROM note_links WHERE parent_id = ? AND note_id != parent_id
 			UNION
-			SELECT nl.note_id FROM note_links nl
+			SELECT nl.note_id, nl.created_at FROM note_links nl
 			JOIN descendants d ON nl.parent_id = d.note_id
 			WHERE nl.note_id != nl.parent_id
 		)
-		SELECT COUNT(DISTINCT note_id) FROM descendants`, rootID).Scan(&total)
-	return total, err
+		SELECT COUNT(DISTINCT note_id), COALESCE(MAX(created_at), 0) FROM descendants`, rootID).Scan(&total, &lastReplyAt)
+	return total, lastReplyAt, err
 }
 
 func replaceMuteListPubkeysTx(ctx context.Context, tx *sql.Tx, event nostrx.Event) error {
@@ -1856,11 +1724,15 @@ func replaceFollowEdgesTx(ctx context.Context, tx *sql.Tx, event nostrx.Event) e
 	targets := make([]string, 0, len(event.Tags))
 	seen := make(map[string]bool, len(event.Tags))
 	for _, tag := range event.Tags {
-		if len(tag) < 2 || tag[0] != "p" || tag[1] == "" || seen[tag[1]] {
+		if len(tag) < 2 || tag[0] != "p" {
 			continue
 		}
-		seen[tag[1]] = true
-		targets = append(targets, tag[1])
+		target := nostrx.CanonicalHex64(tag[1])
+		if target == "" || seen[target] {
+			continue
+		}
+		seen[target] = true
+		targets = append(targets, target)
 	}
 	for _, target := range targets {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO follow_edges(owner_pubkey, target_pubkey, follow_event_id, created_at)
@@ -1905,20 +1777,6 @@ func upsertRelayHintsProjectionTx(ctx context.Context, tx *sql.Tx, event nostrx.
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO relay_hints_cache(pubkey, relay_event_id, relays_json, created_at, last_fetch_at)
-		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(pubkey) DO UPDATE SET
-			relay_event_id = excluded.relay_event_id,
-			relays_json = excluded.relays_json,
-			created_at = excluded.created_at,
-			last_fetch_at = excluded.last_fetch_at
-		WHERE excluded.created_at > relay_hints_cache.created_at
-			OR (excluded.created_at = relay_hints_cache.created_at AND excluded.relay_event_id > relay_hints_cache.relay_event_id)`,
-		event.PubKey, event.ID, string(rawAll), event.CreatedAt, now)
-	if err != nil {
-		return err
-	}
-
 	writeRelays := nostrx.RelayURLsForUsage(&event, nostrx.MaxRelays, nostrx.RelayUsageWrite)
 	readRelays := nostrx.RelayURLsForUsage(&event, nostrx.MaxRelays, nostrx.RelayUsageRead)
 	rawWrite, err := json.Marshal(writeRelays)

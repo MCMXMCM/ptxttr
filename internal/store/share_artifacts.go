@@ -4,6 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
+)
+
+const (
+	defaultShareArtifactMaxAge  = 90 * 24 * time.Hour
+	defaultShareArtifactMaxRows = 10000
 )
 
 type ShareArtifactRecord struct {
@@ -27,7 +33,22 @@ func (s *Store) CreateShareArtifact(ctx context.Context, rec ShareArtifactRecord
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO share_artifacts(
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Keep the new link available even when many artifacts share a timestamp.
+	// Prune on share creation so event ingestion and retention settings are independent.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM share_artifacts WHERE last_accessed_at < ?`, time.Now().Add(-defaultShareArtifactMaxAge).Unix()); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM share_artifacts WHERE rowid IN (
+		SELECT rowid FROM share_artifacts ORDER BY last_accessed_at DESC, rowid DESC LIMIT -1 OFFSET ?
+	)`, defaultShareArtifactMaxRows-1); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO share_artifacts(
 			token, viewer_pubkey, note_id, root_id, parent_id, surface, has_image, image_url, live_thread_url, payload_json, created_at, last_accessed_at
 		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.Token,
@@ -43,7 +64,10 @@ func (s *Store) CreateShareArtifact(ctx context.Context, rec ShareArtifactRecord
 		rec.CreatedAt,
 		rec.LastAccessedAt,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ShareArtifactByToken(ctx context.Context, token string) (*ShareArtifactRecord, bool, error) {

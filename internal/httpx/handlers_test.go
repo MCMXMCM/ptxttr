@@ -618,3 +618,29 @@ func testEvent(id, pubkey string, created int64, tags [][]string) nostrx.Event {
 		Content:   id,
 	}
 }
+
+func TestStaticDocumentsContainTheirControlsOnFirstPaint(t *testing.T) {
+	srv, _ := testServer(t)
+	for path, markers := range map[string][]string{
+		"/profile/edit": {"<h1>Edit profile</h1>", "data-profile-metadata-form", "data-profile-edit-guest-note"},
+		"/login":        {"data-login-readonly", "data-login-nip07", "data-login-yolo", "data-signup-generate", "data-session-state"},
+		"/settings":     {"data-account-switcher-list", "data-image-mode-toggle", `href="/relays"`},
+		"/relays":       {"data-relay-preferences-form", "data-relay-insight-effective"},
+		"/about":        {"Download the desktop version on GitHub", "NIPs and libraries"},
+		"/support":      {"data-mobile-menu-trigger", "<h1>Support</h1>"},
+		"/search":       {`class="page-heading search-heading"`, `name="q"`},
+	} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d", rec.Code)
+			}
+			for _, marker := range markers {
+				if !strings.Contains(rec.Body.String(), marker) {
+					t.Errorf("missing %q", marker)
+				}
+			}
+		})
+	}
+}

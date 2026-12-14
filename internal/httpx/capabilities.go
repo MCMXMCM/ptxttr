@@ -42,16 +42,6 @@ func (s *Server) allowLegacyWarmers() bool {
 	return s != nil && (s.runtimeCapabilities().LocalFirst || !s.shareServerMode())
 }
 
-func (s *Server) allowShareSurfaceRelayFetch(viewerPub string, loggedOut bool) bool {
-	if s == nil {
-		return false
-	}
-	if !s.shareServerMode() {
-		return allowSyncRelayWork(viewerPub, loggedOut)
-	}
-	return loggedOut && strings.TrimSpace(viewerPub) == ""
-}
-
 func (s *Server) allowThreadRelayFetch(viewerPub string, loggedOut bool, fragment string) bool {
 	if s == nil {
 		return false

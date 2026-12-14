@@ -15,14 +15,8 @@ import (
 const DefaultCoalesceBuckets = 64
 
 const (
-	DefaultHotFeedCrawlerInterval         = 45 * time.Second
-	DefaultHotFeedCrawlerCohortLimit      = 8
-	DefaultHotFeedCrawlerAuthorLimit      = 80
-	DefaultHotFeedCrawlerFetchLimit       = 80
-	DefaultHotFeedCrawlerLookback         = 36 * time.Hour
-	DefaultHotFeedCrawlerSnapshotThrottle = 2 * time.Minute
-	ServerModeApp                         = "app"
-	ServerModeShare                       = "share"
+	ServerModeApp   = "app"
+	ServerModeShare = "share"
 )
 
 type Config struct {
@@ -61,8 +55,6 @@ type Config struct {
 	IndexerNIP50MaxRelays int
 	// TrendingSearchMaxRelays caps the hot-trending relay tier per fetch.
 	TrendingSearchMaxRelays int
-	// CuratedPubkeys are extra hex pubkeys to bootstrap and crawl (PTXT_CURATED_PUBKEYS).
-	CuratedPubkeys []string
 	// ThreadMaxRelays caps merged relays for thread hydration (primary pass).
 	ThreadMaxRelays int
 	// ThreadOutboxMaxRouteGroups caps grouped outbox fan-out for thread reply authors.
@@ -103,8 +95,6 @@ type Config struct {
 	ViewerCrawlerBatch int
 	// ViewerCrawlerReplyWarmLimit caps thread warms per viewer per tick.
 	ViewerCrawlerReplyWarmLimit int
-	// ViewerCrawlerFollowEnqueuePerTick caps follows enqueued per viewer tick.
-	ViewerCrawlerFollowEnqueuePerTick int
 	// OutboxMaxRelaysPerAuthor caps per-author relay candidates for routing.
 	OutboxMaxRelaysPerAuthor int
 	// OutboxMaxRouteGroups limits grouped relay fetch fanout per request.
@@ -135,10 +125,7 @@ type Config struct {
 	// HydrationEnabled controls background projection rebuild + stale hydrator.
 	HydrationEnabled bool
 	// HydrationSweepInterval controls stale hydration sweep pacing.
-	HydrationSweepInterval time.Duration
-	// GuestSliceV2Enabled replaces the overlapping anonymous seed and hot-feed
-	// loops with one readiness-gated, resumable generation scheduler.
-	GuestSliceV2Enabled      bool
+	HydrationSweepInterval   time.Duration
 	GuestSliceInterval       time.Duration
 	GuestSliceBudget         time.Duration
 	GuestSliceCohortLimit    int
@@ -165,34 +152,10 @@ type Config struct {
 	ViewerRateBurst int
 	// ViewerRatePerSec controls per-viewer refill rate for signed-in expensive routes.
 	ViewerRatePerSec float64
-	// SeedCrawlerEnabled toggles the background WoT seed crawler.
-	SeedCrawlerEnabled bool
-	// SeedCrawlerInterval is the delay between crawl ticks (each tick processes a batch).
-	SeedCrawlerInterval time.Duration
-	// SeedCrawlerAuthorBatch caps stale seed contacts processed per tick.
-	SeedCrawlerAuthorBatch int
-	// SeedCrawlerFetchLimit caps notes requested per author in a single seed-crawl tick
-	// (default 100; profile first page is 30; deeper history still bounded by lookback).
-	SeedCrawlerFetchLimit int
-	// SeedCrawlerAuthorNoteLookback is the oldest note created_at the seed crawler
-	// will request per author (0 disables the lower bound). Limits deep history pulls.
-	SeedCrawlerAuthorNoteLookback time.Duration
-	// SeedCrawlerReplyWarmLimit caps thread-reply warms per author per tick.
-	SeedCrawlerReplyWarmLimit int
-	// SeedBootstrapFollowEnqueueLimit bounds the SQLite page size while enqueueing seed follows at startup.
-	SeedBootstrapFollowEnqueueLimit int
-	// SeedBootstrapFollowEnqueueMaxTotal caps total follows enqueued per seed at bootstrap (pages stop after this).
-	SeedBootstrapFollowEnqueueMaxTotal int
-	// SeedFrontierPauseThreshold skips or reduces bootstrap enqueue when stale seedContact rows exceed this.
-	SeedFrontierPauseThreshold int
-	// SeedBootstrapSecondaryMaxTotal caps bootstrap frontier enqueue for non-primary named seeds.
-	SeedBootstrapSecondaryMaxTotal int
-	// SeedContactMaxFailCount excludes seedContact rows from background work
-	// after this many consecutive failures until re-touched.
-	SeedContactMaxFailCount int
-	// SeedContactFollowEnqueuePerTick bounds the SQLite page size used while
-	// enqueueing discovered follows for one processed contact.
-	SeedContactFollowEnqueuePerTick int
+	// Viewer crawl limits retain the existing environment keys for installed deployments.
+	ViewerCrawlerFetchLimit         int
+	ViewerCrawlerAuthorNoteLookback time.Duration
+	ViewerCrawlerMaxFailCount       int
 	// TrendingSweepInterval controls background trending recompute pacing.
 	TrendingSweepInterval time.Duration
 	// TrendingMinRecompute is the staleness floor before recomputing cache.
@@ -201,22 +164,6 @@ type Config struct {
 	// by default so signed-in WoT trend feeds and sidebars stay populated; set
 	// PTXT_ACTIVE_VIEWER_TRENDING=0 on very small instances to reduce SQLite load.
 	ActiveViewerTrendingEnabled bool
-	// HotFeedCrawlerEnabled keeps recent note heads hot for the default seed
-	// cohort and recently active signed-in viewers.
-	HotFeedCrawlerEnabled bool
-	// HotFeedCrawlerInterval is the delay between hot feed crawl ticks.
-	HotFeedCrawlerInterval time.Duration
-	// HotFeedCrawlerCohortLimit caps how many cohorts are processed per tick.
-	HotFeedCrawlerCohortLimit int
-	// HotFeedCrawlerAuthorLimit caps authors refreshed per cohort per tick.
-	HotFeedCrawlerAuthorLimit int
-	// HotFeedCrawlerFetchLimit caps notes requested per hot author batch.
-	HotFeedCrawlerFetchLimit int
-	// HotFeedCrawlerLookback bounds relay queries to recent notes.
-	HotFeedCrawlerLookback time.Duration
-	// HotFeedCrawlerSnapshotThrottle caps first-page snapshot rebuild frequency
-	// per cohort.
-	HotFeedCrawlerSnapshotThrottle time.Duration
 	// ReplaceableHistory keeps superseded kind 0 / 3 / 10002 rows in SQLite.
 	// When false, older revisions for the same (pubkey, kind) are deleted after insert.
 	ReplaceableHistory bool
@@ -280,15 +227,6 @@ func BuiltinDefaultRelays() []string {
 }
 
 func Load() Config {
-	guestSliceV2 := boolEnv("PTXT_GUEST_SLICE_V2", false)
-	warmWorkersDefault, warmQueueDefault := 4, 256
-	warmTimeoutDefault := 90 * time.Second
-	relayMaxDefault, hydrationReplyBatchDefault := 48, 32
-	if guestSliceV2 {
-		warmWorkersDefault, warmQueueDefault = 2, 128
-		warmTimeoutDefault = 20 * time.Second
-		relayMaxDefault, hydrationReplyBatchDefault = 12, 8
-	}
 	defaultRelays := splitEnv("PTXT_RELAYS", BuiltinDefaultRelays())
 	metadataRelays := splitEnv("PTXT_METADATA_RELAYS", defaultRelays)
 	// relay.nostr.band is left out of every tier: it stopped accepting
@@ -307,6 +245,10 @@ func Load() Config {
 		"wss://relay.ditto.pub",
 	})
 
+	indexerMaxRelays := intEnv("PTXT_INDEXER_MAX_RELAYS", 6)
+	indexerNIP50MaxRelays := intEnv("PTXT_INDEXER_NIP50_MAX_RELAYS", 4)
+	trendingSearchMaxRelays := intEnv("PTXT_TRENDING_SEARCH_MAX_RELAYS", 4)
+
 	cfg := Config{
 		Addr:                                     env("PTXT_ADDR", ":8080"),
 		DBPath:                                   env("PTXT_DB", "data/ptxt-nstr.sqlite"),
@@ -318,18 +260,17 @@ func Load() Config {
 		CompactOnStart:                           boolEnv("PTXT_COMPACT_ON_START", false),
 		DefaultRelays:                            nostrx.NormalizeRelayList(defaultRelays, nostrx.MaxRelays),
 		MetadataRelays:                           nostrx.NormalizeRelayList(metadataRelays, nostrx.MaxRelays),
-		IndexerRelays:                            nostrx.NormalizeRelayList(indexerRelays, 6),
-		IndexerNIP50Relays:                       nostrx.NormalizeRelayList(indexerNIP50Relays, 4),
-		TrendingSearchRelays:                     nostrx.NormalizeRelayList(trendingSearchRelays, 4),
-		IndexerMaxRelays:                         intEnv("PTXT_INDEXER_MAX_RELAYS", 6),
-		IndexerNIP50MaxRelays:                    intEnv("PTXT_INDEXER_NIP50_MAX_RELAYS", 4),
-		TrendingSearchMaxRelays:                  intEnv("PTXT_TRENDING_SEARCH_MAX_RELAYS", 4),
-		CuratedPubkeys:                           splitPubkeyEnv("PTXT_CURATED_PUBKEYS"),
+		IndexerRelays:                            nostrx.NormalizeRelayList(indexerRelays, indexerMaxRelays),
+		IndexerNIP50Relays:                       nostrx.NormalizeRelayList(indexerNIP50Relays, indexerNIP50MaxRelays),
+		TrendingSearchRelays:                     nostrx.NormalizeRelayList(trendingSearchRelays, trendingSearchMaxRelays),
+		IndexerMaxRelays:                         indexerMaxRelays,
+		IndexerNIP50MaxRelays:                    indexerNIP50MaxRelays,
+		TrendingSearchMaxRelays:                  trendingSearchMaxRelays,
 		ThreadMaxRelays:                          intEnv("PTXT_THREAD_MAX_RELAYS", 16),
 		ThreadOutboxMaxRouteGroups:               intEnv("PTXT_THREAD_OUTBOX_MAX_ROUTE_GROUPS", 8),
 		ThreadOutboxMaxRelaysPerAuthor:           intEnv("PTXT_THREAD_OUTBOX_MAX_RELAYS_PER_AUTHOR", 0),
 		ThreadContextWarmMaxIDs:                  intEnv("PTXT_THREAD_CONTEXT_WARM_MAX_IDS", 48),
-		HydrationNoteRepliesBatch:                intEnv("PTXT_HYDRATION_NOTE_REPLIES_BATCH", hydrationReplyBatchDefault),
+		HydrationNoteRepliesBatch:                intEnv("PTXT_HYDRATION_NOTE_REPLIES_BATCH", 8),
 		OutboxMaxRelaysPerAuthor:                 intEnv("PTXT_OUTBOX_MAX_RELAYS_PER_AUTHOR", nostrx.MaxRelays),
 		OutboxMaxRouteGroups:                     intEnv("PTXT_OUTBOX_MAX_ROUTE_GROUPS", 6),
 		OutboxFoFSeeds:                           intEnv("PTXT_OUTBOX_FOF_SEEDS", 40),
@@ -344,7 +285,6 @@ func Load() Config {
 		VacuumTimeout:                            durationEnvDuration("PTXT_VACUUM_TIMEOUT", 60*time.Minute),
 		HydrationEnabled:                         boolEnv("PTXT_HYDRATION_ENABLED", true),
 		HydrationSweepInterval:                   durationEnvDuration("PTXT_HYDRATION_SWEEP_INTERVAL", 5*time.Minute),
-		GuestSliceV2Enabled:                      guestSliceV2,
 		GuestSliceInterval:                       durationEnvDuration("PTXT_GUEST_SLICE_INTERVAL", 5*time.Minute),
 		GuestSliceBudget:                         durationEnvDuration("PTXT_GUEST_SLICE_BUDGET", 45*time.Second),
 		GuestSliceCohortLimit:                    intEnv("PTXT_GUEST_SLICE_COHORT_LIMIT", 600),
@@ -362,40 +302,24 @@ func Load() Config {
 		BotRatePerSec:                            floatEnv("PTXT_BOT_RATE_PER_SEC", 0.1),
 		ViewerRateBurst:                          intEnv("PTXT_VIEWER_RATE_BURST", 240),
 		ViewerRatePerSec:                         floatEnv("PTXT_VIEWER_RATE_PER_SEC", 16),
-		SeedCrawlerEnabled:                       boolEnv("PTXT_SEED_CRAWLER_ENABLED", true),
-		SeedCrawlerInterval:                      durationEnvDuration("PTXT_SEED_CRAWLER_INTERVAL", 20*time.Second),
-		SeedCrawlerAuthorBatch:                   intEnv("PTXT_SEED_CRAWLER_AUTHOR_BATCH", 16),
-		SeedCrawlerFetchLimit:                    intEnv("PTXT_SEED_CRAWLER_FETCH_LIMIT", 60),
-		SeedCrawlerAuthorNoteLookback:            seedAuthorNoteLookbackEnv("PTXT_SEED_CRAWLER_AUTHOR_NOTE_LOOKBACK", 120*24*time.Hour),
-		SeedCrawlerReplyWarmLimit:                intEnv("PTXT_SEED_CRAWLER_REPLY_WARM_LIMIT", 48),
-		SeedBootstrapFollowEnqueueLimit:          intEnv("PTXT_SEED_BOOTSTRAP_FOLLOW_ENQUEUE_LIMIT", 80),
-		SeedBootstrapFollowEnqueueMaxTotal:       intEnv("PTXT_SEED_BOOTSTRAP_FOLLOW_ENQUEUE_MAX_TOTAL", 80),
-		SeedFrontierPauseThreshold:               intEnv("PTXT_SEED_FRONTIER_PAUSE_THRESHOLD", 1500),
-		SeedBootstrapSecondaryMaxTotal:           intEnv("PTXT_SEED_BOOTSTRAP_SECONDARY_MAX_TOTAL", 40),
-		SeedContactMaxFailCount:                  intEnv("PTXT_SEED_CONTACT_MAX_FAIL_COUNT", 12),
-		SeedContactFollowEnqueuePerTick:          intEnv("PTXT_SEED_CONTACT_FOLLOW_ENQUEUE_PER_TICK", 120),
+		ViewerCrawlerFetchLimit:                  intEnv("PTXT_SEED_CRAWLER_FETCH_LIMIT", 60),
+		ViewerCrawlerAuthorNoteLookback:          seedAuthorNoteLookbackEnv("PTXT_SEED_CRAWLER_AUTHOR_NOTE_LOOKBACK", 120*24*time.Hour),
+		ViewerCrawlerMaxFailCount:                intEnv("PTXT_SEED_CONTACT_MAX_FAIL_COUNT", 12),
 		TrendingSweepInterval:                    durationEnvDuration("PTXT_TRENDING_SWEEP_INTERVAL", 5*time.Minute),
 		TrendingMinRecompute:                     durationEnvDuration("PTXT_TRENDING_MIN_RECOMPUTE", 20*time.Minute),
 		ActiveViewerTrendingEnabled:              boolEnv("PTXT_ACTIVE_VIEWER_TRENDING", true),
-		HotFeedCrawlerEnabled:                    boolEnv("PTXT_HOT_FEED_CRAWLER_ENABLED", true),
-		HotFeedCrawlerInterval:                   durationEnvDuration("PTXT_HOT_FEED_CRAWLER_INTERVAL", DefaultHotFeedCrawlerInterval),
-		HotFeedCrawlerCohortLimit:                intEnv("PTXT_HOT_FEED_CRAWLER_COHORT_LIMIT", DefaultHotFeedCrawlerCohortLimit),
-		HotFeedCrawlerAuthorLimit:                intEnv("PTXT_HOT_FEED_CRAWLER_AUTHOR_LIMIT", DefaultHotFeedCrawlerAuthorLimit),
-		HotFeedCrawlerFetchLimit:                 intEnv("PTXT_HOT_FEED_CRAWLER_FETCH_LIMIT", DefaultHotFeedCrawlerFetchLimit),
-		HotFeedCrawlerLookback:                   durationEnvDuration("PTXT_HOT_FEED_CRAWLER_LOOKBACK", DefaultHotFeedCrawlerLookback),
-		HotFeedCrawlerSnapshotThrottle:           durationEnvDuration("PTXT_HOT_FEED_CRAWLER_SNAPSHOT_THROTTLE", DefaultHotFeedCrawlerSnapshotThrottle),
 		ReplaceableHistory:                       boolEnv("PTXT_REPLACEABLE_HISTORY", true),
 		IngestVerifyParallel:                     ingestVerifyParallelEnv(),
 		Debug:                                    boolEnv("PTXT_DEBUG", false),
 		CoalesceEnabled:                          boolEnv("PTXT_COALESCE_ENABLED", false),
 		CoalesceBuckets:                          intEnv("PTXT_COALESCE_BUCKETS", DefaultCoalesceBuckets),
 		CoalesceTimeout:                          durationEnv("PTXT_COALESCE_TIMEOUT_MS", 4000*time.Millisecond),
-		RelayMaxOutboundConns:                    relayMaxOutboundConnsEnv(relayMaxDefault),
-		WarmJobTimeout:                           durationEnv("PTXT_WARM_JOB_TIMEOUT_MS", warmTimeoutDefault),
+		RelayMaxOutboundConns:                    nonNegativeIntEnv("PTXT_RELAY_MAX_OUTBOUND_CONNS", 12),
+		WarmJobTimeout:                           durationEnv("PTXT_WARM_JOB_TIMEOUT_MS", 20*time.Second),
 		WarmMaxAuthorsPerJob:                     intEnv("PTXT_WARM_MAX_AUTHORS_PER_JOB", 16),
 		WarmMaxNoteIDsPerJob:                     intEnv("PTXT_WARM_MAX_NOTE_IDS_PER_JOB", 32),
-		WarmWorkers:                              intEnv("PTXT_WARM_WORKERS", warmWorkersDefault),
-		WarmQueueCapacity:                        intEnv("PTXT_WARM_QUEUE_CAPACITY", warmQueueDefault),
+		WarmWorkers:                              intEnv("PTXT_WARM_WORKERS", 2),
+		WarmQueueCapacity:                        intEnv("PTXT_WARM_QUEUE_CAPACITY", 128),
 		NIP50FallbackRatePerMin:                  intEnv("PTXT_NIP50_FALLBACK_RATE", 30),
 		KnownViewerMax:                           intEnv("PTXT_KNOWN_VIEWER_MAX", 512),
 		ViewerCrawlerEnabled:                     boolEnv("PTXT_VIEWER_CRAWLER_ENABLED", true),
@@ -409,7 +333,6 @@ func Load() Config {
 		ViewerCrawlerProfileInterval:             durationEnvDuration("PTXT_VIEWER_CRAWLER_PROFILE_INTERVAL", 6*time.Hour),
 		ViewerCrawlerBatch:                       intEnv("PTXT_VIEWER_CRAWLER_BATCH", 8),
 		ViewerCrawlerReplyWarmLimit:              intEnv("PTXT_VIEWER_CRAWLER_REPLY_WARM_LIMIT", 48),
-		ViewerCrawlerFollowEnqueuePerTick:        intEnv("PTXT_VIEWER_CRAWLER_FOLLOW_ENQUEUE_PER_TICK", 80),
 		HealthProbeEnabled:                       boolEnv("PTXT_HEALTH_PROBE_ENABLED", false),
 		HealthProbeInterval:                      durationEnvDuration("PTXT_HEALTH_PROBE_INTERVAL", 30*time.Second),
 		HealthProbePath:                          env("PTXT_HEALTH_PROBE_PATH", "/healthz"),
@@ -447,32 +370,18 @@ func Load() Config {
 		"vacuum_timeout", cfg.VacuumTimeout,
 		"hydration_enabled", cfg.HydrationEnabled,
 		"hydration_sweep_interval", cfg.HydrationSweepInterval,
-		"guest_slice_v2", cfg.GuestSliceV2Enabled,
 		"guest_slice_interval", cfg.GuestSliceInterval,
 		"guest_slice_budget", cfg.GuestSliceBudget,
 		"guest_slice_cohort_limit", cfg.GuestSliceCohortLimit,
 		"wot_max_authors", cfg.WOTMaxAuthors,
 		"search_rate_burst", cfg.SearchRateBurst,
 		"search_rate_per_sec", cfg.SearchRatePerSec,
-		"seed_crawler_enabled", cfg.SeedCrawlerEnabled,
-		"seed_crawler_interval", cfg.SeedCrawlerInterval,
-		"seed_crawler_author_batch", cfg.SeedCrawlerAuthorBatch,
-		"seed_crawler_fetch_limit", cfg.SeedCrawlerFetchLimit,
-		"seed_crawler_author_note_lookback", cfg.SeedCrawlerAuthorNoteLookback,
-		"seed_crawler_reply_warm_limit", cfg.SeedCrawlerReplyWarmLimit,
-		"seed_bootstrap_follow_enqueue_limit", cfg.SeedBootstrapFollowEnqueueLimit,
-		"seed_contact_max_fail_count", cfg.SeedContactMaxFailCount,
-		"seed_contact_follow_enqueue_per_tick", cfg.SeedContactFollowEnqueuePerTick,
+		"seed_crawler_fetch_limit", cfg.ViewerCrawlerFetchLimit,
+		"seed_crawler_author_note_lookback", cfg.ViewerCrawlerAuthorNoteLookback,
+		"seed_contact_max_fail_count", cfg.ViewerCrawlerMaxFailCount,
 		"trending_sweep_interval", cfg.TrendingSweepInterval,
 		"trending_min_recompute", cfg.TrendingMinRecompute,
 		"active_viewer_trending", cfg.ActiveViewerTrendingEnabled,
-		"hot_feed_crawler_enabled", cfg.HotFeedCrawlerEnabled,
-		"hot_feed_crawler_interval", cfg.HotFeedCrawlerInterval,
-		"hot_feed_crawler_cohort_limit", cfg.HotFeedCrawlerCohortLimit,
-		"hot_feed_crawler_author_limit", cfg.HotFeedCrawlerAuthorLimit,
-		"hot_feed_crawler_fetch_limit", cfg.HotFeedCrawlerFetchLimit,
-		"hot_feed_crawler_lookback", cfg.HotFeedCrawlerLookback,
-		"hot_feed_crawler_snapshot_throttle", cfg.HotFeedCrawlerSnapshotThrottle,
 		"replaceable_history", cfg.ReplaceableHistory,
 		"ingest_verify_parallel", cfg.IngestVerifyParallel,
 		"debug_enabled", cfg.Debug,
@@ -503,53 +412,12 @@ func desktopSessionTokenEnv() string {
 	// application routes rather than only activity updates.
 	return strings.TrimSpace(os.Getenv("PTXT_DESKTOP_ACTIVITY_TOKEN"))
 }
-
-// relayMaxOutboundConnsEnv returns the caller-selected runtime default when unset.
-// Set PTXT_RELAY_MAX_OUTBOUND_CONNS=0 for unlimited (tests / debugging).
-func relayMaxOutboundConnsEnv(fallback int) int {
-	raw, ok := os.LookupEnv("PTXT_RELAY_MAX_OUTBOUND_CONNS")
-	if !ok {
-		return fallback
-	}
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return fallback
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		return fallback
-	}
-	return v
-}
-
 func env(key, fallback string) string {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
 		return fallback
 	}
 	return value
-}
-
-// splitPubkeyEnv parses comma-separated hex pubkeys or npubs from env.
-func splitPubkeyEnv(key string) []string {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return nil
-	}
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		pk, err := nostrx.DecodeIdentifier(part)
-		if err == nil && pk != "" {
-			out = append(out, pk)
-			continue
-		}
-		slog.Warn("ignored invalid pubkey in env", "key", key, "value", part, "err", err)
-	}
-	return out
 }
 
 func splitEnv(key string, fallback []string) []string {

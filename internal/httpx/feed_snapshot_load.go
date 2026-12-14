@@ -183,9 +183,13 @@ func (s *Server) scheduleFeedSnapshotPersonalizedRebuild(req feedRequest) {
 		return
 	}
 	reqCopy := req
-	s.runBackgroundUserAsync(func() {
+	if !s.runBackgroundUserAsync(func() {
 		defer s.endRefresh(lockKey)
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		parentCtx := s.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 90*time.Second)
 		defer cancel()
 		full := s.feedPageDataEx(ctx, reqCopy, true, feedPageDataOptions{})
 		if len(full.Feed) == 0 || s.store == nil {
@@ -204,33 +208,21 @@ func (s *Server) scheduleFeedSnapshotPersonalizedRebuild(req feedRequest) {
 		if err := s.store.SetFeedSnapshot(ctx, sk, rec); err == nil {
 			s.metrics.Add("feed.snapshot_rebuild_persist", 1)
 		}
-	})
+	}) {
+		s.endRefresh(lockKey)
+	}
 }
 
-func (s *Server) maybePersistFeedSnapshots(ctx context.Context, req feedRequest, resolved requestAuthors, data *FeedPageData) {
+func (s *Server) persistViewerFeedSnapshot(ctx context.Context, req feedRequest, viewer string, data *FeedPageData) {
 	if s == nil || s.store == nil || data == nil || req.Cursor != 0 || req.CursorID != "" || len(data.Feed) == 0 {
 		return
 	}
-	if resolved.loggedOut && s.isGuestCanonicalSnapshotTarget(req) {
-		sm := normalizeFeedSort(req.SortMode)
-		key := guestCanonicalFeedSnapshotKey(sm, req.Relays)
-		rec := feedSnapshotRecordFromFeedPageData(req, data, false)
-		if rec != nil {
-			rec.Version = feedSnapshotRecordVersion
-			if err := s.store.SetFeedSnapshot(ctx, key, rec); err == nil {
-				s.metrics.Add("feed.snapshot_persist_guest_canonical", 1)
-			}
-		}
-		return
-	}
-	if !resolved.loggedOut && resolved.userPubkey != "" {
-		key := signedInFeedSnapshotKey(resolved.userPubkey, normalizeFeedSort(req.SortMode), req.WoT, req.Relays)
-		rec := feedSnapshotRecordFromFeedPageData(req, data, false)
-		if rec != nil {
-			rec.Version = feedSnapshotRecordVersion
-			if err := s.store.SetFeedSnapshot(ctx, key, rec); err == nil {
-				s.metrics.Add("feed.snapshot_persist_signed_in", 1)
-			}
+	key := signedInFeedSnapshotKey(viewer, normalizeFeedSort(req.SortMode), req.WoT, req.Relays)
+	rec := feedSnapshotRecordFromFeedPageData(req, data, false)
+	if rec != nil {
+		rec.Version = feedSnapshotRecordVersion
+		if err := s.store.SetFeedSnapshot(ctx, key, rec); err == nil {
+			s.metrics.Add("feed.snapshot_persist_signed_in", 1)
 		}
 	}
 }

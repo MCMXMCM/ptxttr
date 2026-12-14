@@ -103,15 +103,17 @@ func (s *Server) profilesFromStore(ctx context.Context, pubkeys []string) map[st
 			profiles[pubkey] = summaryToProfile(summary)
 		}
 	}
-	latest, latestErr := s.store.LatestReplaceableByPubkeys(ctx, pubkeys, nostrx.KindProfileMetadata)
-	if latestErr != nil {
-		latest = map[string]*nostrx.Event{}
-	}
+	missing := make([]string, 0, len(pubkeys))
 	for _, pubkey := range pubkeys {
-		if _, ok := profiles[pubkey]; ok {
-			continue
+		if _, ok := profiles[pubkey]; !ok {
+			missing = append(missing, pubkey)
 		}
-		profiles[pubkey] = nostrx.ParseProfile(pubkey, latest[pubkey])
+	}
+	if len(missing) > 0 {
+		latest, _ := s.store.LatestReplaceableByPubkeys(ctx, missing, nostrx.KindProfileMetadata)
+		for _, pubkey := range missing {
+			profiles[pubkey] = nostrx.ParseProfile(pubkey, latest[pubkey])
+		}
 	}
 	return profiles
 }
@@ -215,48 +217,14 @@ func (s *Server) hydrateContactProfiles(ctx context.Context, pubkeys []string, r
 }
 
 func (s *Server) contactProfiles(ctx context.Context, pubkeys []string, relays []string) map[string]nostrx.Profile {
-	profiles := make(map[string]nostrx.Profile, len(pubkeys))
-	seen := make(map[string]bool, len(pubkeys))
-	keys := make([]string, 0, len(pubkeys))
+	profiles := s.profilesForPubkeys(ctx, pubkeys)
+	missingMetadata := make([]string, 0, len(profiles))
+	seen := make(map[string]bool)
 	for _, pubkey := range pubkeys {
 		if pubkey == "" || seen[pubkey] {
 			continue
 		}
 		seen[pubkey] = true
-		keys = append(keys, pubkey)
-	}
-	if len(keys) == 0 {
-		return profiles
-	}
-	summaries, err := s.store.ProfileSummariesByPubkeys(ctx, keys)
-	if err == nil {
-		for pubkey, summary := range summaries {
-			profiles[pubkey] = summaryToProfile(summary)
-		}
-	}
-	missing := make([]string, 0, len(keys))
-	for _, pubkey := range keys {
-		if _, ok := profiles[pubkey]; ok {
-			continue
-		}
-		missing = append(missing, pubkey)
-	}
-	if len(missing) > 0 {
-		latest, latestErr := s.store.LatestReplaceableByPubkeys(ctx, missing, nostrx.KindProfileMetadata)
-		if latestErr == nil {
-			for _, pubkey := range missing {
-				profiles[pubkey] = nostrx.ParseProfile(pubkey, latest[pubkey])
-			}
-		}
-	}
-	for _, pubkey := range keys {
-		if _, ok := profiles[pubkey]; ok {
-			continue
-		}
-		profiles[pubkey] = nostrx.Profile{PubKey: pubkey}
-	}
-	missingMetadata := make([]string, 0, len(keys))
-	for _, pubkey := range keys {
 		if contactProfileNeedsHydration(profiles[pubkey]) {
 			missingMetadata = append(missingMetadata, pubkey)
 		}
@@ -332,23 +300,8 @@ func filterValidFollowPubkeys(pubkeys []string) []string {
 
 func (s *Server) followers(ctx context.Context, pubkey string, limit int) []string {
 	defer s.observe("store.followers", time.Now())
-	if follows, err := s.store.FollowerPubkeys(ctx, pubkey, limit); err == nil && len(follows) > 0 {
-		return filterValidFollowPubkeys(follows)
-	}
-	events, _ := s.store.FollowersOf(ctx, pubkey, limit)
-	seen := make(map[string]bool)
-	var followers []string
-	for _, event := range events {
-		if event.PubKey == "" || seen[event.PubKey] {
-			continue
-		}
-		if !nostrx.IsValidPubKeyHex(event.PubKey) {
-			continue
-		}
-		seen[event.PubKey] = true
-		followers = append(followers, event.PubKey)
-	}
-	return followers
+	pubkeys, _ := s.store.FollowerPubkeys(ctx, pubkey, limit)
+	return filterValidFollowPubkeys(pubkeys)
 }
 
 const (

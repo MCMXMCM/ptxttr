@@ -253,17 +253,6 @@ export async function loadTrendingFeed({
 
   if (relay.length) return relay.slice(0, limit);
 
-  if (!forceFetch) {
-    local = await localTrendingEvents({
-      since,
-      authors,
-      kinds,
-      limit,
-      beforeCreatedAt,
-      beforeID,
-      kindFilter,
-    });
-  }
   return local.slice(0, limit);
 }
 

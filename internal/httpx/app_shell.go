@@ -198,9 +198,8 @@ func (s *Server) appShellInitialProfile(r *http.Request) *appShellBootstrapProfi
 	return out
 }
 
-func (s *Server) renderAppShell(w http.ResponseWriter, r *http.Request, title, active string, hideTrending bool) {
+func (s *Server) renderAppShell(w http.ResponseWriter, r *http.Request, title, active string) {
 	base := s.basePageData(r, title, active, "feed-shell")
-	base.HideTrendingRail = hideTrending
 	s.renderAppShellWithBase(w, r, base)
 }
 
@@ -210,7 +209,7 @@ func (s *Server) renderAppShellWithBase(w http.ResponseWriter, r *http.Request, 
 		BasePageData:     base,
 		RouteContextJSON: appShellRouteContextJSON(r),
 		AppBootstrapJSON: s.appShellBootstrapJSON(r, base),
-		InitialRouteHTML: s.appShellInitialRouteHTML(r),
+		InitialRouteHTML: s.appShellInitialRouteHTML(r, base),
 	})
 }
 
@@ -242,11 +241,17 @@ func threadAppShellDocumentRequest(r *http.Request) bool {
 // appShellInitialRouteHTML inlines cached guest feed HTML for canonical home
 // loads so mobile Safari first paint does not depend on relay WebSockets or
 // IndexedDB. Personalized requests keep an empty outlet for client hydration.
-func (s *Server) appShellInitialRouteHTML(r *http.Request) template.HTML {
+func (s *Server) appShellInitialRouteHTML(r *http.Request, base BasePageData) template.HTML {
 	if s == nil || r == nil || r.URL == nil {
 		return ""
 	}
 	path := r.URL.Path
+	switch path {
+	case "/settings", "/login", "/relays":
+		return s.renderTemplateHTML(path[1:], base)
+	case "/profile/edit":
+		return s.renderTemplateHTML("edit_profile", base)
+	}
 	if strings.HasPrefix(path, "/thread/") {
 		return s.appShellInitialThreadRouteHTML(r)
 	}
@@ -259,7 +264,6 @@ func (s *Server) appShellInitialRouteHTML(r *http.Request) template.HTML {
 	req := s.feedRequestFromHTTP(r)
 	data := s.homeFeedShellPageData(r.Context(), req)
 	if len(data.Feed) == 0 {
-		s.scheduleGuestFeedFragmentWarm(req)
 		return ""
 	}
 	data.BasePageData = s.basePageData(r, "Nostr Feed", "feed", "feed-shell")

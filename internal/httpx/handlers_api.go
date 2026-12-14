@@ -15,8 +15,6 @@ import (
 	"ptxt-nstr/internal/thread"
 )
 
-const sharePreviewWarmTTL = 7 * 24 * time.Hour
-
 func queryTokensFromRequest(r *http.Request, key string, maxN int, normalize func(string) string) []string {
 	if r == nil || maxN <= 0 {
 		return nil
@@ -82,26 +80,8 @@ func (s *Server) handleRelayInfo(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(info)
 }
 
-func (s *Server) handleReplyCounts(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	ids := noteIDsFromQuery(r, 50, true)
-	if len(ids) == 0 {
-		writeJSON(w, map[string]int{}, nil)
-		return
-	}
-	s.hydrateDesktopETaggedEvents(r.Context(), r, ids, []int{nostrx.KindTextNote, nostrx.KindComment}, 30*time.Second)
-	counts, err := s.descendantReplyCounts(r.Context(), ids)
-	if err != nil {
-		counts = make(map[string]int, len(ids))
-	}
-	writeJSON(w, counts, nil)
-}
-
 // handleReactionStats returns per-note reaction totals and the viewer's latest
-// vote (+ / - / "") for up to 50 note ids (same query shape as reply-counts).
+// vote (+ / - / "") for up to 50 note ids.
 func (s *Server) handleReactionStats(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -321,7 +301,11 @@ func (s *Server) handleFeedNotesAPI(w http.ResponseWriter, r *http.Request) {
 	req.Cursor, _ = strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
 	req.CursorID = strings.TrimSpace(r.URL.Query().Get("cursor_id"))
 	data := s.feedItemsData(r.Context(), req)
-	setShortCache(w, 30)
+	if !anonymousRequestFromHTTP(r) || strings.TrimSpace(req.Pubkey) != "" || strings.TrimSpace(req.SeedPubkey) != "" {
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		setShortCache(w, 30)
+	}
 	writeJSON(w, map[string]any{
 		"notes":             data.Feed,
 		"profiles":          data.Profiles,
@@ -679,76 +663,6 @@ func (s *Server) handleAvatarMetaAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out, nil)
 }
 
-type reactionsAPIEntry struct {
-	Pubkey      string `json:"pubkey"`
-	DisplayName string `json:"display_name"`
-	Vote        string `json:"vote"`
-}
-
-func (s *Server) handleReactionsAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	raw := strings.TrimSpace(r.URL.Query().Get("note_id"))
-	if raw == "" {
-		writeJSON(w, nil, httpError("note_id is required", http.StatusBadRequest))
-		return
-	}
-	noteID := nostrx.CanonicalHex64(raw)
-	if len(noteID) != 64 {
-		writeJSON(w, nil, httpError("invalid note_id", http.StatusBadRequest))
-		return
-	}
-	requestBudget := s.cfg.RequestTimeout
-	if s.runtimeCapabilities().DesktopShell {
-		requestBudget = requestTimeout(requestBudget)
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), requestBudget)
-	defer cancel()
-	target, err := s.store.GetEvent(ctx, noteID)
-	if err != nil {
-		writeJSON(w, nil, err)
-		return
-	}
-	if target == nil {
-		writeJSON(w, nil, httpError("note not found", http.StatusNotFound))
-		return
-	}
-	if target.Kind != nostrx.KindTextNote && target.Kind != nostrx.KindComment {
-		writeJSON(w, nil, httpError("note not found", http.StatusNotFound))
-		return
-	}
-	s.hydrateDesktopETaggedEvents(ctx, r, []string{noteID}, []int{nostrx.KindReaction}, 30*time.Second)
-	rows, truncated, err := s.store.ReactionReactorsByNoteID(ctx, noteID, 0)
-	if err != nil {
-		writeJSON(w, nil, err)
-		return
-	}
-	pubkeys := make([]string, len(rows))
-	for i := range rows {
-		pubkeys[i] = rows[i].ReactorPubkey
-	}
-	profiles := s.contactProfiles(ctx, pubkeys, nil)
-	out := make([]reactionsAPIEntry, 0, len(rows))
-	for _, row := range rows {
-		vote := "up"
-		if row.Polarity < 0 {
-			vote = "down"
-		}
-		out = append(out, reactionsAPIEntry{
-			Pubkey:      row.ReactorPubkey,
-			DisplayName: nostrx.DisplayName(profiles[row.ReactorPubkey]),
-			Vote:        vote,
-		})
-	}
-	writeJSON(w, map[string]any{
-		"reactions": out,
-		"truncated": truncated,
-		"limit":     store.MaxReactionReactorsList,
-	}, nil)
-}
-
 type publishEventRequest struct {
 	Event  nostrx.Event `json:"event"`
 	Relays []string     `json:"relays"`
@@ -952,65 +866,4 @@ func (s *Server) handleRelayInsightAPI(w http.ResponseWriter, r *http.Request) {
 		s.refreshAuthor(r.Context(), pubkey, relays)
 	}
 	writeJSON(w, s.buildRelayInsight(r.Context(), pubkey, relays, sessionRelays), nil)
-}
-
-type sharePreviewWarmRequest struct {
-	NoteID string `json:"note_id"`
-}
-
-type sharePreviewWarmResponse struct {
-	NoteID  string `json:"note_id"`
-	Warmed  bool   `json:"warmed"`
-	Cached  bool   `json:"cached"`
-	Already bool   `json:"already"`
-}
-
-func (s *Server) handleSharePreviewWarm(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	viewer, err := nostrx.DecodeIdentifier(viewerFromRequest(r))
-	if err != nil || strings.TrimSpace(viewer) == "" {
-		writeJSON(w, nil, httpError("login required", http.StatusUnauthorized))
-		return
-	}
-	var payload sharePreviewWarmRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&payload); err != nil {
-		writeJSON(w, nil, httpError("invalid JSON payload", http.StatusBadRequest))
-		return
-	}
-	noteID := nostrx.CanonicalHex64(payload.NoteID)
-	if noteID == "" {
-		writeJSON(w, nil, httpError("invalid note_id", http.StatusBadRequest))
-		return
-	}
-	if cached := s.eventFromStore(r.Context(), noteID); cached != nil {
-		already := !s.store.ShouldRefresh(r.Context(), "share_preview", noteID, sharePreviewWarmTTL)
-		s.store.MarkRefreshed(r.Context(), "share_preview", noteID)
-		writeJSON(w, sharePreviewWarmResponse{
-			NoteID:  noteID,
-			Warmed:  true,
-			Cached:  true,
-			Already: already,
-		}, nil)
-		return
-	}
-	relays := s.requestRelays(r)
-	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout(s.cfg.RequestTimeout))
-	defer cancel()
-	event := s.eventByIDEx(ctx, noteID, relays, true)
-	if event == nil {
-		writeJSON(w, nil, httpError("note not found", http.StatusNotFound))
-		return
-	}
-	s.store.MarkRefreshed(r.Context(), "share_preview", noteID)
-	if s.store.ShouldRefresh(r.Context(), "author", event.PubKey, 10*time.Minute) {
-		s.refreshAuthor(ctx, event.PubKey, relays)
-	}
-	writeJSON(w, sharePreviewWarmResponse{
-		NoteID: noteID,
-		Warmed: true,
-		Cached: true,
-	}, nil)
 }

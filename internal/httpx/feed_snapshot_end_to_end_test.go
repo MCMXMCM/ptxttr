@@ -196,3 +196,25 @@ func TestGuestTrendDocumentStaysShellFirstAfterProcessRestart(t *testing.T) {
 		t.Fatalf("expected guest trend document to render durable snapshot after restart: %s", body)
 	}
 }
+
+func TestGuestFeedReadCannotPublishSnapshot(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	req := srv.canonicalDefaultLoggedOutGuestFeedRequest()
+	seed, err := nostrx.DecodeIdentifier(req.SeedPubkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := signedMutationEvent(t, nostrx.KindTextNote, "unpublished guest note", nil)
+	saveTestFollowList(t, st, seed, []string{note.PubKey}, note.CreatedAt)
+	if err := st.SaveEvent(ctx, note); err != nil {
+		t.Fatal(err)
+	}
+	if data := srv.feedItemsData(ctx, req); len(data.Feed) != 1 || data.Feed[0].ID != note.ID {
+		t.Fatal("expected the unpublished note in the cold fragment")
+	}
+	key := guestCanonicalFeedSnapshotKey(feedSortRecent, req.Relays)
+	if _, found, err := st.GetFeedSnapshot(ctx, key); err != nil || found {
+		t.Fatalf("guest read wrote an unpublished snapshot: found=%v err=%v", found, err)
+	}
+}

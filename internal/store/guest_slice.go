@@ -35,7 +35,7 @@ const (
 var ErrGuestSliceNotReady = errors.New("guest slice snapshot is not ready")
 
 // GuestSliceState is the durable publication boundary for an anonymous feed.
-// Only Status=ready generations may be served as v2 state.
+// Only Status=ready generations may be served to guests.
 type GuestSliceState struct {
 	Key          string           `json:"key"`
 	Generation   int64            `json:"generation"`
@@ -102,21 +102,19 @@ func (s *Store) ActivityRankedDirectFollows(ctx context.Context, owner string, s
 		limit = 600
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT f.target_pubkey,
-			COALESCE(MAX(CASE WHEN e.kind IN (?, ?, ?, ?) THEN e.created_at ELSE 0 END), 0),
+			COALESCE(MAX(e.created_at), 0),
 			COALESCE(p.last_metadata_fetch_at, 0),
 			CASE WHEN p.pubkey IS NULL THEN 0 ELSE 1 END
 		FROM follow_edges f
-		LEFT JOIN events e ON e.pubkey = f.target_pubkey AND e.created_at >= ?
+		LEFT JOIN events e ON e.pubkey = f.target_pubkey AND e.kind IN (?, ?, ?, ?) AND e.created_at >= ?
 		LEFT JOIN profiles_cache p ON p.pubkey = f.target_pubkey
 		WHERE f.owner_pubkey = ?
 		GROUP BY f.target_pubkey
-		HAVING COALESCE(MAX(CASE WHEN e.kind IN (?, ?, ?, ?) THEN e.created_at ELSE 0 END), 0) >= ?
+		HAVING COALESCE(MAX(e.created_at), 0) >= ?
 		ORDER BY 2 DESC, f.target_pubkey ASC
 		LIMIT ?`,
 		nostrx.KindTextNote, nostrx.KindComment, nostrx.KindRepost, nostrx.KindLongForm,
-		since, owner,
-		nostrx.KindTextNote, nostrx.KindComment, nostrx.KindRepost, nostrx.KindLongForm,
-		since, limit)
+		since, owner, since, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -430,6 +428,203 @@ type guestSliceQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+type noteLinkSummary struct {
+	authorPubKey string
+	rootID       string
+	parentID     string
+}
+
+const guestSliceBatchSize = 500
+
+func batchEventPubkeys(ctx context.Context, q guestSliceQueryer, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	for start := 0; start < len(ids); start += guestSliceBatchSize {
+		end := min(start+guestSliceBatchSize, len(ids))
+		chunk := ids[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := q.QueryContext(ctx, `SELECT id, pubkey FROM events WHERE id IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, pubkey string
+			if err := rows.Scan(&id, &pubkey); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = pubkey
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func batchNoteLinks(ctx context.Context, q guestSliceQueryer, ids []string) (map[string]noteLinkSummary, error) {
+	out := make(map[string]noteLinkSummary, len(ids))
+	for start := 0; start < len(ids); start += guestSliceBatchSize {
+		end := min(start+guestSliceBatchSize, len(ids))
+		chunk := ids[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := q.QueryContext(ctx, `SELECT note_id, author_pubkey, root_id, parent_id FROM note_links WHERE note_id IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var noteID string
+			var link noteLinkSummary
+			if err := rows.Scan(&noteID, &link.authorPubKey, &link.rootID, &link.parentID); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[noteID] = link
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func batchThreadGraphs(ctx context.Context, q guestSliceQueryer, rootIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(rootIDs))
+	for start := 0; start < len(rootIDs); start += guestSliceBatchSize {
+		end := min(start+guestSliceBatchSize, len(rootIDs))
+		chunk := rootIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := q.QueryContext(ctx, `SELECT root_id, event_ids_json FROM thread_graph_cache WHERE root_id IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var rootID, graphJSON string
+			if err := rows.Scan(&rootID, &graphJSON); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[rootID] = graphJSON
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func batchHydratedNoteReplies(ctx context.Context, q guestSliceQueryer, rootIDs []string) (map[string]struct{}, error) {
+	out := make(map[string]struct{}, len(rootIDs))
+	for start := 0; start < len(rootIDs); start += guestSliceBatchSize {
+		end := min(start+guestSliceBatchSize, len(rootIDs))
+		chunk := rootIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := q.QueryContext(ctx, `SELECT entity_id FROM hydration_state
+			WHERE entity_type = 'noteReplies' AND status = 'ok' AND entity_id IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func batchReadyParticipants(ctx context.Context, q guestSliceQueryer, pubkeys []string, generation, profileAttemptCutoff int64) (map[string]struct{}, error) {
+	ready := make(map[string]struct{}, len(pubkeys))
+	collect := func(queryFn func(chunk []string) (string, []any)) error {
+		pending := make([]string, 0, len(pubkeys))
+		for _, pk := range pubkeys {
+			if _, ok := ready[pk]; !ok {
+				pending = append(pending, pk)
+			}
+		}
+		for start := 0; start < len(pending); start += guestSliceBatchSize {
+			end := min(start+guestSliceBatchSize, len(pending))
+			sqlStr, args := queryFn(pending[start:end])
+			rows, err := q.QueryContext(ctx, sqlStr, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var pk string
+				if err := rows.Scan(&pk); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				ready[pk] = struct{}{}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			_ = rows.Close()
+		}
+		return nil
+	}
+	if err := collect(func(chunk []string) (string, []any) {
+		args := make([]any, len(chunk))
+		for i, pk := range chunk {
+			args[i] = pk
+		}
+		return `SELECT pubkey FROM profiles_cache WHERE pubkey IN (` + placeholders(len(chunk)) + `)`, args
+	}); err != nil {
+		return nil, err
+	}
+	if err := collect(func(chunk []string) (string, []any) {
+		args := make([]any, 0, 1+len(chunk))
+		args = append(args, generation)
+		for _, pk := range chunk {
+			args = append(args, pk)
+		}
+		return `SELECT pubkey FROM guest_slice_members WHERE generation = ? AND metadata_checked_at > 0 AND pubkey IN (` + placeholders(len(chunk)) + `)`, args
+	}); err != nil {
+		return nil, err
+	}
+	if err := collect(func(chunk []string) (string, []any) {
+		args := make([]any, 0, 1+len(chunk))
+		args = append(args, profileAttemptCutoff)
+		for _, pk := range chunk {
+			args = append(args, pk)
+		}
+		return `SELECT entity_id FROM hydration_state
+			WHERE entity_type = 'profile' AND last_attempt_at > 0
+				AND (next_retry_at > unixepoch() OR last_attempt_at >= ?)
+				AND entity_id IN (` + placeholders(len(chunk)) + `)`, args
+	}); err != nil {
+		return nil, err
+	}
+	return ready, nil
+}
+
 func validateGuestSliceSnapshot(ctx context.Context, q guestSliceQueryer, snap *DefaultSeedGuestFeedSnapshot, generation int64) (GuestSliceReadiness, error) {
 	result := GuestSliceReadiness{}
 	if snap == nil || len(snap.Feed) == 0 || generation <= 0 {
@@ -457,114 +652,243 @@ func validateGuestSliceSnapshot(ctx context.Context, q guestSliceQueryer, snap *
 		}
 		candidateEvents = append(candidateEvents, event)
 	}
+
+	candidateIDs := make([]string, 0, len(candidateEvents))
+	for _, event := range candidateEvents {
+		if id := nostrx.CanonicalHex64(event.ID); id != "" {
+			candidateIDs = append(candidateIDs, id)
+		}
+	}
+	eventPubkeys, err := batchEventPubkeys(ctx, q, candidateIDs)
+	if err != nil {
+		return result, err
+	}
+	foundCandidateIDs := make([]string, 0, len(eventPubkeys))
+	for _, id := range candidateIDs {
+		if _, ok := eventPubkeys[id]; ok {
+			foundCandidateIDs = append(foundCandidateIDs, id)
+		}
+	}
+	noteLinks, err := batchNoteLinks(ctx, q, foundCandidateIDs)
+	if err != nil {
+		return result, err
+	}
+
+	// Collect all root IDs and walk ancestor chains in batched frontier rounds.
+	type activeCandidate struct {
+		id       string
+		rootID   string
+		parentID string
+	}
+	active := make([]activeCandidate, 0, len(candidateEvents))
+	extraEventIDs := make(map[string]struct{})
+	rootIDSet := make(map[string]struct{})
 	for _, event := range candidateEvents {
 		id := nostrx.CanonicalHex64(event.ID)
 		if id == "" {
 			result.MissingEvents = append(result.MissingEvents, event.ID)
 			continue
 		}
-		var pubkey string
-		if err := q.QueryRowContext(ctx, `SELECT pubkey FROM events WHERE id = ?`, id).Scan(&pubkey); err != nil {
+		pubkey, ok := eventPubkeys[id]
+		if !ok {
 			result.MissingEvents = append(result.MissingEvents, id)
 			continue
 		}
 		dependencies[id] = struct{}{}
 		participants[pubkey] = struct{}{}
 		rootID, parentID := id, id
-		var linkAuthor string
-		err := q.QueryRowContext(ctx, `SELECT author_pubkey, root_id, parent_id FROM note_links WHERE note_id = ?`, id).
-			Scan(&linkAuthor, &rootID, &parentID)
-		if err != nil && (event.Kind == nostrx.KindTextNote || event.Kind == nostrx.KindComment) {
+		if link, hasLink := noteLinks[id]; hasLink {
+			if link.authorPubKey != "" {
+				participants[link.authorPubKey] = struct{}{}
+			}
+			rootID = link.rootID
+			parentID = link.parentID
+		} else if event.Kind == nostrx.KindTextNote || event.Kind == nostrx.KindComment {
 			result.MissingRoots = append(result.MissingRoots, id)
 			continue
 		}
-		if linkAuthor != "" {
-			participants[linkAuthor] = struct{}{}
-		}
-		addDependency := func(dependencyID string, missing *[]string) bool {
-			dependencyID = nostrx.CanonicalHex64(dependencyID)
-			if dependencyID == "" {
-				return false
-			}
-			var author string
-			if err := q.QueryRowContext(ctx, `SELECT pubkey FROM events WHERE id = ?`, dependencyID).Scan(&author); err != nil {
-				*missing = append(*missing, dependencyID)
-				return false
-			}
-			dependencies[dependencyID] = struct{}{}
-			participants[author] = struct{}{}
-			return true
-		}
 		rootID = nostrx.CanonicalHex64(rootID)
 		parentID = nostrx.CanonicalHex64(parentID)
-		_ = addDependency(rootID, &result.MissingRoots)
-		ancestorID := parentID
-		seenAncestors := map[string]struct{}{id: {}}
-		for depth := 0; ancestorID != "" && ancestorID != id && depth < 64; depth++ {
+		if rootID != "" {
+			rootIDSet[rootID] = struct{}{}
+			if _, known := eventPubkeys[rootID]; !known {
+				extraEventIDs[rootID] = struct{}{}
+			}
+		}
+		if parentID != "" && parentID != id {
+			if _, known := eventPubkeys[parentID]; !known {
+				extraEventIDs[parentID] = struct{}{}
+			}
+		}
+		active = append(active, activeCandidate{id: id, rootID: rootID, parentID: parentID})
+	}
+
+	// Batch-load missing root/parent event rows and iteratively expand ancestor links.
+	frontier := make([]string, 0, len(extraEventIDs))
+	for id := range extraEventIDs {
+		frontier = append(frontier, id)
+	}
+	for round := 0; len(frontier) > 0 && round < 64; round++ {
+		morePubkeys, err := batchEventPubkeys(ctx, q, frontier)
+		if err != nil {
+			return result, err
+		}
+		needLinks := make([]string, 0, len(morePubkeys))
+		for id, pk := range morePubkeys {
+			eventPubkeys[id] = pk
+			if _, hasLink := noteLinks[id]; !hasLink {
+				needLinks = append(needLinks, id)
+			}
+		}
+		if len(needLinks) == 0 {
+			break
+		}
+		moreLinks, err := batchNoteLinks(ctx, q, needLinks)
+		if err != nil {
+			return result, err
+		}
+		nextFrontierSet := make(map[string]struct{})
+		for id, link := range moreLinks {
+			noteLinks[id] = link
+			p := nostrx.CanonicalHex64(link.parentID)
+			if p != "" {
+				if _, known := eventPubkeys[p]; !known {
+					nextFrontierSet[p] = struct{}{}
+				}
+			}
+		}
+		frontier = frontier[:0]
+		for id := range nextFrontierSet {
+			frontier = append(frontier, id)
+		}
+	}
+
+	addDependency := func(dependencyID string, missing *[]string) bool {
+		dependencyID = nostrx.CanonicalHex64(dependencyID)
+		if dependencyID == "" {
+			return false
+		}
+		author, ok := eventPubkeys[dependencyID]
+		if !ok {
+			*missing = append(*missing, dependencyID)
+			return false
+		}
+		dependencies[dependencyID] = struct{}{}
+		participants[author] = struct{}{}
+		return true
+	}
+
+	// Validate roots & ancestor chains from the preloaded maps.
+	for _, cand := range active {
+		_ = addDependency(cand.rootID, &result.MissingRoots)
+		ancestorID := cand.parentID
+		seenAncestors := map[string]struct{}{cand.id: {}}
+		for depth := 0; ancestorID != "" && ancestorID != cand.id && depth < 64; depth++ {
 			if _, seen := seenAncestors[ancestorID]; seen {
 				result.MissingParents = append(result.MissingParents, ancestorID)
 				break
 			}
 			seenAncestors[ancestorID] = struct{}{}
-			if !addDependency(ancestorID, &result.MissingParents) || ancestorID == rootID {
+			if !addDependency(ancestorID, &result.MissingParents) || ancestorID == cand.rootID {
 				break
 			}
-			var ancestorRootID, ancestorParentID string
-			if err := q.QueryRowContext(ctx, `SELECT root_id, parent_id FROM note_links WHERE note_id = ?`, ancestorID).
-				Scan(&ancestorRootID, &ancestorParentID); err != nil {
+			link, ok := noteLinks[ancestorID]
+			if !ok {
 				result.MissingParents = append(result.MissingParents, ancestorID)
 				break
 			}
-			ancestorRootID = nostrx.CanonicalHex64(ancestorRootID)
-			if ancestorRootID != "" && rootID != "" && ancestorRootID != rootID {
+			ancestorRootID := nostrx.CanonicalHex64(link.rootID)
+			if ancestorRootID != "" && cand.rootID != "" && ancestorRootID != cand.rootID {
 				result.MissingRoots = append(result.MissingRoots, ancestorRootID)
 			}
-			ancestorID = nostrx.CanonicalHex64(ancestorParentID)
-			if depth == 63 && ancestorID != "" && ancestorID != rootID {
+			ancestorID = nostrx.CanonicalHex64(link.parentID)
+			if depth == 63 && ancestorID != "" && ancestorID != cand.rootID {
 				result.MissingParents = append(result.MissingParents, ancestorID)
 			}
 		}
-		var graphJSON string
-		graphErr := q.QueryRowContext(ctx, `SELECT event_ids_json FROM thread_graph_cache WHERE root_id = ?`, rootID).Scan(&graphJSON)
-		if graphErr != nil {
-			var hydrated int
-			hydrationErr := q.QueryRowContext(ctx, `SELECT 1 FROM hydration_state
-				WHERE entity_type = 'noteReplies' AND entity_id = ? AND status = 'ok' LIMIT 1`, rootID).Scan(&hydrated)
-			if hydrationErr != nil {
-				result.MissingReplyPages = append(result.MissingReplyPages, rootID)
-			}
-		} else {
-			var replyIDs []string
-			if json.Unmarshal([]byte(graphJSON), &replyIDs) != nil {
-				result.MissingReplyPages = append(result.MissingReplyPages, rootID)
-			} else {
-				if len(replyIDs) > guestSliceFirstReplyPage {
-					replyIDs = replyIDs[:guestSliceFirstReplyPage]
-				}
-				for _, replyID := range replyIDs {
-					var author string
-					if err := q.QueryRowContext(ctx, `SELECT pubkey FROM events WHERE id = ?`, replyID).Scan(&author); err != nil {
-						result.MissingReplyPages = append(result.MissingReplyPages, replyID)
-						continue
-					}
-					dependencies[replyID] = struct{}{}
-					participants[author] = struct{}{}
+	}
+
+	// Batch-load thread graphs and noteReplies hydration checks for all roots.
+	rootIDList := make([]string, 0, len(rootIDSet))
+	for rootID := range rootIDSet {
+		rootIDList = append(rootIDList, rootID)
+	}
+	graphs, err := batchThreadGraphs(ctx, q, rootIDList)
+	if err != nil {
+		return result, err
+	}
+	missingGraphRoots := make([]string, 0)
+	replyIDsToLoad := make([]string, 0)
+	replyIDsSeen := make(map[string]struct{})
+	parsedGraphReplies := make(map[string][]string, len(graphs))
+	for _, rootID := range rootIDList {
+		graphJSON, ok := graphs[rootID]
+		if !ok {
+			missingGraphRoots = append(missingGraphRoots, rootID)
+			continue
+		}
+		var replyIDs []string
+		if json.Unmarshal([]byte(graphJSON), &replyIDs) != nil {
+			result.MissingReplyPages = append(result.MissingReplyPages, rootID)
+			continue
+		}
+		if len(replyIDs) > guestSliceFirstReplyPage {
+			replyIDs = replyIDs[:guestSliceFirstReplyPage]
+		}
+		parsedGraphReplies[rootID] = replyIDs
+		for _, replyID := range replyIDs {
+			if _, known := eventPubkeys[replyID]; !known {
+				if _, queued := replyIDsSeen[replyID]; !queued {
+					replyIDsSeen[replyID] = struct{}{}
+					replyIDsToLoad = append(replyIDsToLoad, replyID)
 				}
 			}
 		}
 	}
-	profileAttemptCutoff := time.Now().Add(-guestSliceProfileAttemptWindow).Unix()
-	for pubkey := range participants {
-		var ready int
-		err := q.QueryRowContext(ctx, `SELECT 1 WHERE
-			EXISTS (SELECT 1 FROM profiles_cache WHERE pubkey = ?)
-			OR EXISTS (SELECT 1 FROM guest_slice_members
-				WHERE generation = ? AND pubkey = ? AND metadata_checked_at > 0)
-			OR EXISTS (SELECT 1 FROM hydration_state
-				WHERE entity_type = 'profile' AND entity_id = ? AND last_attempt_at > 0
-					AND (next_retry_at > unixepoch() OR last_attempt_at >= ?))
-			LIMIT 1`, pubkey, generation, pubkey, pubkey, profileAttemptCutoff).Scan(&ready)
+	if len(missingGraphRoots) > 0 {
+		hydratedRoots, err := batchHydratedNoteReplies(ctx, q, missingGraphRoots)
 		if err != nil {
+			return result, err
+		}
+		for _, rootID := range missingGraphRoots {
+			if _, ok := hydratedRoots[rootID]; !ok {
+				result.MissingReplyPages = append(result.MissingReplyPages, rootID)
+			}
+		}
+	}
+	if len(replyIDsToLoad) > 0 {
+		replyPubkeys, err := batchEventPubkeys(ctx, q, replyIDsToLoad)
+		if err != nil {
+			return result, err
+		}
+		for id, pk := range replyPubkeys {
+			eventPubkeys[id] = pk
+		}
+	}
+	for _, replyIDs := range parsedGraphReplies {
+		for _, replyID := range replyIDs {
+			author, ok := eventPubkeys[replyID]
+			if !ok {
+				result.MissingReplyPages = append(result.MissingReplyPages, replyID)
+				continue
+			}
+			dependencies[replyID] = struct{}{}
+			participants[author] = struct{}{}
+		}
+	}
+
+	// Batch-check participant profile readiness in 3 IN-clause queries.
+	participantList := make([]string, 0, len(participants))
+	for pubkey := range participants {
+		participantList = append(participantList, pubkey)
+	}
+	profileAttemptCutoff := time.Now().Add(-guestSliceProfileAttemptWindow).Unix()
+	readyParticipants, err := batchReadyParticipants(ctx, q, participantList, generation, profileAttemptCutoff)
+	if err != nil {
+		return result, err
+	}
+	for _, pubkey := range participantList {
+		if _, ok := readyParticipants[pubkey]; !ok {
 			result.MissingParticipants = append(result.MissingParticipants, pubkey)
 		}
 	}
@@ -686,13 +1010,6 @@ func (s *Store) PublishGuestSliceSnapshots(ctx context.Context, state GuestSlice
 		readiness = mergeGuestSliceReadiness(readiness, extra)
 		if err != nil {
 			return readiness, err
-		}
-		present, err := canonicalFeedEventsPresent(ctx, tx, rec.Feed)
-		if err != nil {
-			return readiness, err
-		}
-		if !present {
-			return readiness, ErrFeedSnapshotMissingCanonicalEvent
 		}
 		raw, err := json.Marshal(rec)
 		if err != nil {
@@ -830,30 +1147,6 @@ func (s *Store) GetNIP05Verification(ctx context.Context, identifier, pubkey str
 		return NIP05VerificationRecord{}, false, nil
 	}
 	return record, err == nil, err
-}
-
-func (s *Store) DeleteNonDirectSeedContacts(ctx context.Context, seed string, pinned []string) (int64, error) {
-	if s == nil || s.db == nil || seed == "" {
-		return 0, nil
-	}
-	args := []any{EntityTypeSeedContact, seed}
-	extra := ""
-	if clean := uniqueNonEmpty(pinned); len(clean) > 0 {
-		extra = ` AND entity_id NOT IN (` + placeholders(len(clean)) + `)`
-		for _, value := range clean {
-			args = append(args, value)
-		}
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	result, err := s.db.ExecContext(ctx, `DELETE FROM hydration_state
-		WHERE entity_type = ? AND entity_id NOT IN (
-			SELECT target_pubkey FROM follow_edges WHERE owner_pubkey = ?
-		)`+extra, args...)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }
 
 func (s *Store) FollowCounts(ctx context.Context, pubkey string) (following, followers int, err error) {

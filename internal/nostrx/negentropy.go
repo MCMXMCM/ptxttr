@@ -82,6 +82,11 @@ func (c *Client) negentropyPrefetch(ctx context.Context, filter fnostr.Filter) b
 	if c.negentropy == nil || !negentropyEnvEnabled() {
 		return false
 	}
+	// Set reconciliation covers every matching event even when the caller only
+	// wants a page. An explicit ID set bounds the work on both peers.
+	if filter.Limit > 0 && (len(filter.IDs) == 0 || len(filter.IDs) > filter.Limit) {
+		return false
+	}
 	n, err := CheckNegentropyLocalBudget(ctx, c.negentropy, filter)
 	return err == nil && n > 0
 }

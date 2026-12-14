@@ -16,7 +16,7 @@ function isVisibleGuestFeed() {
 
 function isGuestFeedRoute() {
 	return (window.location.pathname === "/" || window.location.pathname === "/feed") &&
-		Boolean(document.body?.dataset?.guestV2);
+		Boolean(document.body?.dataset?.guestDocument);
 }
 
 function guestFeedSort() {
@@ -172,7 +172,11 @@ function revealPreparedBatch(button) {
 	else feed.prepend(fragment);
 	const currentLoadMore = document.querySelector('[data-load-more][data-feed-url="/feed"]');
 	if (currentLoadMore instanceof HTMLButtonElement && batch.loadMore instanceof HTMLButtonElement) {
-		currentLoadMore.replaceWith(document.importNode(batch.loadMore, true));
+		const currentCursor = Number(currentLoadMore.dataset.cursor || 0);
+		const batchCursor = Number(batch.loadMore.dataset.cursor || 0);
+		if (!currentCursor || !batchCursor || currentCursor >= batchCursor) {
+			currentLoadMore.replaceWith(document.importNode(batch.loadMore, true));
+		}
 	}
 	document.body.dataset.visibleGuestGeneration = String(batch.generation);
 	document.body.dataset.guestGeneration = String(batch.generation);
@@ -246,7 +250,7 @@ export async function checkGuestFeedStatus() {
 }
 
 export function initGuestFeedStatus() {
-	if (!document.body?.dataset?.guestV2) return;
+	if (!document.body?.dataset?.guestDocument) return;
 	restoreCachedGuestFeed();
 	cacheVisibleGuestFeed();
 	void checkGuestFeedStatus();

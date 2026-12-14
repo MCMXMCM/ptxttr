@@ -1,5 +1,5 @@
 import { publishSignedEvent } from "./publish.js";
-import { fetchLatestListForWrite } from "./relay-reads.js";
+import { fetchLatestReplaceableForWrite } from "./relay-reads.js";
 import { normalizePubkey } from "./relay-utils.js";
 import { getSession } from "./session.js";
 import { signEventDraft } from "./signer.js";
@@ -10,7 +10,7 @@ import { signEventDraft } from "./signer.js";
 // from the newest copy available and changes only the entry being toggled.
 
 const defaultListDeps = {
-  fetchLatest: fetchLatestListForWrite,
+  fetchLatest: fetchLatestReplaceableForWrite,
   sign: (draft) => signEventDraft(draft, getSession()),
   publish: publishSignedEvent,
   now: () => Math.floor(Date.now() / 1000),

@@ -60,8 +60,8 @@ func (s *Server) guestRouteHeaders(next http.Handler) http.Handler {
 			// cookie changes.
 			w.Header().Add("Vary", "Cookie")
 		}
-		guestV2Document := s.cfg.GuestSliceV2Enabled && anonymousRequestFromHTTP(r) && guestDocumentPath(r.URL.Path)
-		if guestV2Document {
+		guestDocument := !s.runtimeCapabilities().DesktopShell && isGuestDocument(r)
+		if guestDocument {
 			if generation := s.currentGuestGeneration(r.Context()); generation > 0 {
 				w.Header().Set("X-Ptxt-Guest-Generation", strconv.FormatInt(generation, 10))
 			}
@@ -70,7 +70,7 @@ func (s *Server) guestRouteHeaders(next http.Handler) http.Handler {
 		prefetchRequest := r.Header.Get("X-Ptxt-Prefetch") == "1" ||
 			strings.Contains(strings.ToLower(r.Header.Get("Sec-Purpose")), "prefetch") ||
 			strings.Contains(strings.ToLower(r.Header.Get("Purpose")), "prefetch")
-		if prefetchRequest && guestV2Document {
+		if prefetchRequest && guestDocument {
 			next.ServeHTTP(&guestPrefetchResponseWriter{ResponseWriter: w}, r)
 			return
 		}
@@ -89,11 +89,14 @@ type guestPrefetchResponseWriter struct {
 	wroteHeader bool
 }
 
-func (w *guestPrefetchResponseWriter) applyBrowserTTL() {
+func (w *guestPrefetchResponseWriter) applyBrowserTTL(status int) {
 	if w.wroteHeader {
 		return
 	}
 	w.wroteHeader = true
+	if status != http.StatusOK {
+		return
+	}
 	cacheControl := w.Header().Get("Cache-Control")
 	if strings.Contains(cacheControl, "max-age=0") {
 		w.Header().Set("Cache-Control", strings.Replace(cacheControl, "max-age=0", "max-age=60", 1))
@@ -101,16 +104,20 @@ func (w *guestPrefetchResponseWriter) applyBrowserTTL() {
 }
 
 func (w *guestPrefetchResponseWriter) WriteHeader(status int) {
-	w.applyBrowserTTL()
+	w.applyBrowserTTL(status)
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *guestPrefetchResponseWriter) Write(body []byte) (int, error) {
-	w.applyBrowserTTL()
+	w.applyBrowserTTL(http.StatusOK)
 	return w.ResponseWriter.Write(body)
 }
 
-func guestDocumentPath(path string) bool {
+func isGuestDocument(r *http.Request) bool {
+	if r == nil || !anonymousRequestFromHTTP(r) {
+		return false
+	}
+	path := r.URL.Path
 	return path == "/" || path == "/feed" || strings.HasPrefix(path, "/thread/") || strings.HasPrefix(path, "/u/")
 }
 

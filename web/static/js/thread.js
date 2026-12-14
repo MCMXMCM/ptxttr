@@ -509,7 +509,7 @@ export async function ensureTreeFragmentForFocus(focusID) {
     url.searchParams.delete("cursor");
     url.searchParams.delete("cursor_id");
     if (focusID) url.searchParams.set("tree_note", focusID);
-    const res = await fetch(withRelays(`${url.pathname}${url.search}${url.hash}`), {
+    const res = await fetchWithSession(withRelays(`${url.pathname}${url.search}${url.hash}`), {
       headers: { Accept: "text/html" },
       credentials: "same-origin",
     });
@@ -931,7 +931,7 @@ function consumePendingThreadInlineReply() {
   return true;
 }
 
-function attachListeners() {
+export function bindThreadInteractions() {
   if (listenersAttached) return;
   listenersAttached = true;
   document.addEventListener(
@@ -1107,8 +1107,7 @@ function attachListeners() {
       const item = treeMediaToggle.closest("[data-thread-tree-note]");
       if (!item) return;
       const expanded = treeMediaToggle.getAttribute("aria-expanded") === "true";
-      treeMediaToggle.setAttribute("aria-expanded", expanded ? "false" : "true");
-      applyTreeMediaItem(item, getImageModePref());
+      applyTreeMediaItem(item, !expanded);
       return;
     }
 
@@ -1205,7 +1204,7 @@ function refreshThreadViewerReactionStateDeferred(root = document) {
 
 export function initThreadPage() {
   applyThreadViewVisibilityFromPreference();
-  attachListeners();
+  bindThreadInteractions();
   applyTreeMediaMode();
   void applyThreadViewFromHistoryStateOrPreference().then(() => {
     if (!consumePendingThreadInlineReply()) {
@@ -1214,7 +1213,7 @@ export function initThreadPage() {
   });
   bindThreadTreeConnectorObserver();
   scheduleThreadTreeConnectorGeometry();
-  if (!document.body?.dataset?.guestV2) {
+  if (!document.body?.dataset?.guestDocument) {
     void refreshVisibleNoteProfiles(document);
     refreshThreadViewerReactionStateDeferred();
   }
@@ -1231,7 +1230,9 @@ export function initThreadPage() {
   if (!window.__ptxtThreadKeyNavBound) {
     window.__ptxtThreadKeyNavBound = true;
     document.addEventListener("keydown", (event) => {
-      if (event.target.matches("input, textarea, button, select")) return;
+      if (!document.getElementById("thread-summary")) return;
+      if (!(event.target instanceof Element)) return;
+      if (event.target.isContentEditable || event.target.matches("input, textarea, button, select")) return;
       if (!["j", "k", "ArrowDown", "ArrowUp"].includes(event.key)) return;
       const comments = visibleComments();
       if (!comments.length) return;

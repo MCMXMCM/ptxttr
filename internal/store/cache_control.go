@@ -87,7 +87,7 @@ func (s *Store) CacheUsage(ctx context.Context) (CacheUsage, error) {
 	if err != nil {
 		return CacheUsage{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var category string
 		var categoryUsage CacheCategoryUsage

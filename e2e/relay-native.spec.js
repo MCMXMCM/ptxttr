@@ -159,7 +159,7 @@ test.describe("relay-native client reads", () => {
 
     await blockServerReadAPI(page);
     await blockServerFeedFragments(page);
-    await installRelayNativePrefs(page, { relayURL: viewerRelay, wotEnabled: false });
+    await installRelayNativePrefs(page, { relayURL: viewerRelay, viewerPubkey: VIEWER_PK, wotEnabled: false });
     await installMockNostrRelay(page, { relayURL: noteRelay, events });
 
     await page.goto("/feed");
@@ -220,11 +220,6 @@ test.describe("relay-native client reads", () => {
     const seed = await request.post(`/debug/seed-note?id=${ROOT_ID}&pubkey=${AUTHOR_PK}`);
     expect(seed.ok()).toBeTruthy();
 
-    await installRelayNativeE2E(page, {
-      events: buildThreadFixture(),
-      wotEnabled: false,
-      responseDelayMs: 1200,
-    });
     const response = await page.goto(`/thread/${ROOT_ID}`);
 
     expect(response?.headers()["x-ptxt-thread-status"]).toMatch(/^(ready|partial)$/);
@@ -232,7 +227,8 @@ test.describe("relay-native client reads", () => {
       timeout: 2_000,
     });
     await expect(page.locator("#thread-focus .thread-focus-skeleton")).toHaveCount(0);
-    await expect(page.locator("#thread-focus").getByText("e2e seeded note")).toBeVisible();
+    await expect(page.locator(`#thread-focus #note-${ROOT_ID}`)).toContainText("e2e seeded note");
+    await expect(page.locator("body")).toHaveAttribute("data-guest-document", "1");
     await expect(page.locator("#thread-focus .thread-focus-parent--skeleton")).toHaveCount(0);
   });
 

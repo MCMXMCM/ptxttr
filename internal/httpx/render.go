@@ -61,12 +61,10 @@ type BasePageData struct {
 	AssetVersion       string
 	AssetBasePath      string
 	OG                 OpenGraphMeta
-	// HideTrendingRail strips the static right-rail trending placeholder (About, etc.).
-	HideTrendingRail bool
-	ViewerPubKey     string
-	GuestGeneration  int64
-	GuestSliceV2     bool
-	DesktopMode      bool
+	ViewerPubKey       string
+	GuestGeneration    int64
+	GuestDocument      bool
+	DesktopMode        bool
 }
 
 type AppShellPageData struct {
@@ -219,17 +217,6 @@ type SearchPageData struct {
 	LatestCachedAt   int64
 }
 
-type LoginPageData struct {
-	BasePageData
-}
-
-type RelaysPageData struct {
-	BasePageData
-	Relays          []string
-	RelayStatuses   map[string]store.RelayStatus
-	SuggestedRelays []string
-}
-
 type FollowListView struct {
 	Items         []string
 	Hashtags      []string
@@ -247,31 +234,29 @@ type FollowListView struct {
 
 type UserPageData struct {
 	BasePageData
-	Profile                 nostrx.Profile
-	NIP05Status             nostrx.NIP05VerificationResult
-	NIP05StatusLabel        string
-	ClientShellStats        bool
-	ProfileTimelineTerminal bool
-	CachedPostCount         int
-	CachedReplyCount        int
-	CachedMediaCount        int
-	HasCachedCounts         bool
-	FollowingList           FollowListView
-	FollowersList           FollowListView
-	UserRelays              []string
-	Feed                    []nostrx.Event
-	Replies                 []nostrx.Event
-	Media                   []nostrx.Event
-	ReferencedEvents        map[string]nostrx.Event
-	ReplyCounts             map[string]int
-	ReactionTotals          map[string]int
-	ReactionViewers         map[string]string
-	Profiles                map[string]nostrx.Profile
-	ContactProfiles         map[string]nostrx.Profile
-	Relays                  []string
-	Cursor                  int64
-	CursorID                string
-	HasMore                 bool
+	Profile          nostrx.Profile
+	NIP05Status      nostrx.NIP05VerificationResult
+	NIP05StatusLabel string
+	CachedPostCount  int
+	CachedReplyCount int
+	CachedMediaCount int
+	HasCachedCounts  bool
+	FollowingList    FollowListView
+	FollowersList    FollowListView
+	UserRelays       []string
+	Feed             []nostrx.Event
+	Replies          []nostrx.Event
+	Media            []nostrx.Event
+	ReferencedEvents map[string]nostrx.Event
+	ReplyCounts      map[string]int
+	ReactionTotals   map[string]int
+	ReactionViewers  map[string]string
+	Profiles         map[string]nostrx.Profile
+	ContactProfiles  map[string]nostrx.Profile
+	Relays           []string
+	Cursor           int64
+	CursorID         string
+	HasMore          bool
 }
 
 type ThreadPageData struct {
@@ -328,29 +313,13 @@ type ErrorPanelCopy struct {
 	// available after logging in with the viewer's own Web of Trust.
 	ShowLoginHint bool
 	// Shell layout knobs (only read by error_shell):
-	AppShellClass    string // defaults to "app-shell"
 	MainSectionClass string // defaults to "feed-column route-error-column"
 	ShowReadsBack    bool
-	ThreadRail       bool   // use thread_right_rail instead of right_rail_static
-	ExtraScript      string // optional extra <script type="module" src=...> path
 }
 
 type ErrorPageData struct {
 	BasePageData
 	ErrorPanelCopy
-}
-
-// ThreadErrorShellData renders a thread-layout not-found page; the embedded
-// ErrorPanelCopy supplies fields for {{template "error_panel" .}}.
-type ThreadErrorShellData struct {
-	ThreadPageData
-	ErrorPanelCopy
-}
-
-type StubPageData struct {
-	BasePageData
-	Heading string
-	Message string
 }
 
 // TagPageData renders /tag/{tag} hashtag timelines (NIP-12 "t" tag index).
@@ -378,12 +347,6 @@ type TagPageData struct {
 
 type AboutPageData struct {
 	BasePageData
-}
-
-type SettingsPageData struct {
-	BasePageData
-	UserPubKey         string
-	WebOfTrustMaxDepth int
 }
 
 type TrendingNote struct {
@@ -609,13 +572,19 @@ type asciiFeedNotePreview struct {
 	Collapsed bool
 }
 
-// asciiFeedNotePreviewFor mirrors renderNote's default three-row collapse so
-// long notes do not first paint at full height and then shrink during hydration.
-func asciiFeedNotePreviewFor(width int, content string) asciiFeedNotePreview {
+// A note without media uses the same first paint for either image preference.
+func noteMediaModes(items []treeMediaItem) []string {
+	if len(items) == 0 {
+		return []string{""}
+	}
+	return []string{"on", "off"}
+}
+
+func asciiNotePreviewFor(width int, content string, truncate bool) asciiFeedNotePreview {
 	width = clampRenderWidth(width)
 	contentWidth := max(1, width-4)
 	lines := asciiTextLines(content, contentWidth)
-	collapsed := len(lines) > collapsedFeedNoteLines
+	collapsed := truncate && len(lines) > collapsedFeedNoteLines
 	if collapsed {
 		lines = append([]string(nil), lines[:collapsedFeedNoteLines]...)
 		lines[len(lines)-1] = addTrailingASCIIDots(lines[len(lines)-1], contentWidth)

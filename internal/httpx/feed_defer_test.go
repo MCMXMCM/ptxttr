@@ -52,7 +52,7 @@ func TestInvalidateResolvedSeedAuthorsClearsDurableStore(t *testing.T) {
 	if err := st.SetResolvedAuthorsDurable(ctx, key, []string{strings.Repeat("a", 64)}, 1); err != nil {
 		t.Fatal(err)
 	}
-	srv.invalidateResolvedSeedAuthors(seed)
+	srv.invalidateResolvedViewerAuthors(seed)
 	_, _, ok, err := st.GetResolvedAuthorsDurable(ctx, key)
 	if err != nil {
 		t.Fatal(err)

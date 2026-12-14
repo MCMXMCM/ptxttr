@@ -104,10 +104,6 @@ func DecodeNIP27Reference(raw string) (NIP27Reference, error) {
 	default:
 		return NIP27Reference{}, errors.New("unsupported nostr reference type")
 	}
-	if ref.Kind != NIP27KindNPub && ref.Kind != NIP27KindNProfile &&
-		ref.Kind != NIP27KindNote && ref.Kind != NIP27KindNEvent {
-		return NIP27Reference{}, errors.New("unsupported nostr reference type")
-	}
 	return ref, nil
 }
 

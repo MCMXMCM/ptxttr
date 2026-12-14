@@ -6,7 +6,6 @@ import (
 	"sort"
 	"time"
 
-	"ptxt-nstr/internal/nostrx"
 	"ptxt-nstr/internal/store"
 )
 
@@ -15,15 +14,6 @@ const (
 	trendingHydrationTopLimit = 48
 	trendingHydrationTail     = 16
 )
-
-func trendingNoteIsReply(event nostrx.Event) bool {
-	for _, tag := range event.Tags {
-		if len(tag) >= 4 && tag[0] == "e" && tag[3] == "reply" {
-			return true
-		}
-	}
-	return false
-}
 
 func normalizeTrendingTimeframe(value string) string {
 	if value == trending1w {
@@ -255,14 +245,20 @@ func (s *Server) refreshTrendingCacheAsync(timeframe string, cohortKey string, a
 		return
 	}
 	cohortAuthors := append([]string(nil), authors...)
-	s.runBackgroundUserAsync(func() {
+	if !s.runBackgroundUserAsync(func() {
 		defer s.endRefresh(refreshKey)
 		timeout := requestTimeout(s.cfg.RequestTimeout)
 		if timeout <= 0 {
 			timeout = 10 * time.Second
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		parentCtx := s.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, timeout)
 		defer cancel()
 		_, _ = s.computeAndStoreCohortTrending(ctx, timeframe, cohortKey, cohortAuthors, time.Now())
-	})
+	}) {
+		s.endRefresh(refreshKey)
+	}
 }

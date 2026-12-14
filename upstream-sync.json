@@ -1,6 +1,6 @@
 {
   "sourceRepository": "../ptxt-nstr",
-  "sourceRevision": "9684247b81b571aa7d21a743b2e0909f7c444da2",
+  "sourceRevision": "667e7a6406eb7b75e989bce85cd144caeddf439f",
   "targetBaseline": "13d49cf98b7f14233a388805508565f36dd118b8",
   "syncAllowlist": [
     "cmd/server/**",
@@ -25,6 +25,7 @@
     "internal/httpx/capabilities.go",
     "internal/httpx/feed_defer.go",
     "internal/httpx/feed_defer_test.go",
+    "internal/httpx/guest_status.go",
     "internal/httpx/handlers.go",
     "internal/httpx/handlers_api.go",
     "internal/httpx/handlers_feed.go",
@@ -91,8 +92,6 @@
     "web/static/js/note-profiles.js",
     "web/static/js/note-references.js",
     "web/static/js/note-references.test.js",
-    "web/static/js/note-transition.js",
-    "web/static/js/note-transition.test.js",
     "web/static/js/profile-hydration.js",
     "web/static/js/profile-memory-cache.js",
     "web/static/js/profile-memory-cache.test.js",
@@ -114,8 +113,6 @@
     "web/static/js/shell.js",
     "web/static/js/signer.js",
     "web/static/js/sort-prefs.js",
-    "web/static/js/static-stub-pages.js",
-    "web/static/js/static-stub-pages.test.js",
     "web/static/js/tag-service.js",
     "web/static/js/thread-skeleton-text.js",
     "web/static/js/thread-skeleton-width.test.js",

@@ -15,7 +15,7 @@ import {
   clearBootstrapPendingIfViewerChanged,
   markBootstrapPending,
 } from "./first-login-bootstrap.js";
-import { setAvatarImageSource } from "./avatar-cache.js";
+import { setAvatarImageSource } from "./render-utils.js";
 import { effectiveReadRelays, effectiveWriteRelays, loadRelayConfig, relayConfigUserRelayURLs, RELAY_CONFIG_KEY, saveRelayConfig } from "./relay-state.js";
 
 export { applyRelayParamsToURL, stripViewerPrefSearchParams };
@@ -108,7 +108,7 @@ let nip07RelaySyncPubkey = "";
 let nip07RelaySyncPromise = null;
 
 export function getSession() {
-  const raw = localStorage.getItem(KEY) || "";
+  const raw = readLocalStorageString(KEY);
   if (raw === sessionCacheRaw) return sessionCacheValue;
   try {
     sessionCacheValue = normalizeSessionState(JSON.parse(raw || "{}"));
@@ -748,6 +748,9 @@ export function updateSessionLinks() {
   document.querySelectorAll("[data-session-logout-wrap]").forEach((node) => {
     node.hidden = !pubkey;
   });
+  document.querySelectorAll(".left-rail .rail-post[data-post-trigger]").forEach((node) => {
+    if (node instanceof HTMLElement) node.hidden = !pubkey;
+  });
   document.querySelectorAll(".rail-user").forEach((node) => {
     node.dataset.loggedIn = pubkey ? "1" : "0";
   });
@@ -758,16 +761,18 @@ export function updateSessionLinks() {
     node.dataset.loggedIn = pubkey ? "1" : "0";
   });
   document.querySelectorAll("[data-profile-edit-section]").forEach((node) => {
-    node.hidden = !pubkey;
+    node.hidden = !pubkey || !session.canSign;
   });
   document.querySelectorAll("[data-profile-edit-guest-note]").forEach((node) => {
-    node.hidden = !!pubkey;
+    node.hidden = Boolean(pubkey && session.canSign);
   });
   document.querySelectorAll("[data-profile-actions]").forEach((node) => {
     const profilePubkey = String(node.getAttribute("data-profile-pubkey") || "");
     const isOwnProfile = Boolean(pubkey) && profilePubkey === pubkey;
-    const followMute = node.querySelector("[data-profile-follow-mute]");
-    if (followMute) followMute.hidden = isOwnProfile;
+    const follow = node.querySelector("[data-follow-toggle]");
+    if (follow) follow.hidden = isOwnProfile || !session.canSign;
+    const login = node.querySelector("[data-follow-login]");
+    if (login) login.hidden = isOwnProfile || session.canSign;
     const editLink = node.querySelector("[data-own-profile-edit]");
     if (editLink) editLink.hidden = !isOwnProfile;
     const logoutButton = node.querySelector("[data-own-profile-logout]");
@@ -831,7 +836,7 @@ async function fetchAndPersistViewerProfileLabel(expectedPubkey) {
 export function syncProfileFollowGuestAria(root = document) {
   const guest = !normalizedPubkey();
   root.querySelectorAll("[data-profile-actions]").forEach((node) => {
-    const followToggle = node.querySelector("[data-profile-follow-mute] [data-follow-toggle]");
+    const followToggle = node.querySelector("[data-follow-toggle]");
     if (!(followToggle instanceof HTMLButtonElement)) return;
     if (guest) followToggle.setAttribute("aria-disabled", "true");
     else followToggle.removeAttribute("aria-disabled");

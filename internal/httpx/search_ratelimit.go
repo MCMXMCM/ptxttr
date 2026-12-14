@@ -48,6 +48,8 @@ func (l *searchLimiter) allow(now time.Time, keys ...string) bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	activeKeys := make([]string, 0, len(keys))
+	updated := make([]searchRateBucket, 0, len(keys))
 	for _, key := range keys {
 		if key == "" {
 			continue
@@ -69,8 +71,12 @@ func (l *searchLimiter) allow(now time.Time, keys ...string) bool {
 			l.buckets[key] = bucket
 			return false
 		}
-		bucket.tokens--
-		l.buckets[key] = bucket
+		activeKeys = append(activeKeys, key)
+		updated = append(updated, bucket)
+	}
+	for i, key := range activeKeys {
+		updated[i].tokens--
+		l.buckets[key] = updated[i]
 	}
 	if len(l.buckets) <= searchRateMaxKeys {
 		return true
@@ -92,6 +98,9 @@ func (l *searchLimiter) allow(now time.Time, keys ...string) bool {
 func searchRemoteIP(r *http.Request) string {
 	if r == nil {
 		return ""
+	}
+	if key := clientRateKey(r); key != "" {
+		return key
 	}
 	host := strings.TrimSpace(r.RemoteAddr)
 	if host == "" {

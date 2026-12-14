@@ -33,7 +33,6 @@ func (s *Server) handleDebugMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now().Unix()
 	staleNoteReplies, _ := s.store.CountStaleHydration(ctx, "noteReplies", now)
-	staleSeedContact, _ := s.store.CountStaleHydration(ctx, store.EntityTypeSeedContact, now)
 	staleKnownViewer, _ := s.store.CountStaleHydration(ctx, store.EntityTypeKnownViewer, now)
 	warmDepth := 0
 	warmPending := 0
@@ -49,7 +48,6 @@ func (s *Server) handleDebugMetrics(w http.ResponseWriter, r *http.Request) {
 			"warm.queue_depth":                  warmDepth,
 			"warm.pending_jobs":                 warmPending,
 			"hydration_state.stale.noteReplies": staleNoteReplies,
-			"hydration_state.stale.seedContact": staleSeedContact,
 			"hydration_state.stale.knownViewer": staleKnownViewer,
 			"active_viewers.len":                s.activeViewers.Len(),
 		},
@@ -84,17 +82,20 @@ func (s *Server) handleDebugRuntime(w http.ResponseWriter, _ *http.Request) {
 			"forced_gc":         mem.NumForcedGC,
 			"gccpu_fraction":    mem.GCCPUFraction,
 		},
-		"db": map[string]any{
-			"max_open_connections": s.store.DBStats().MaxOpenConnections,
-			"open_connections":     s.store.DBStats().OpenConnections,
-			"in_use":               s.store.DBStats().InUse,
-			"idle":                 s.store.DBStats().Idle,
-			"wait_count":           s.store.DBStats().WaitCount,
-			"wait_duration":        s.store.DBStats().WaitDuration.String(),
-			"max_idle_closed":      s.store.DBStats().MaxIdleClosed,
-			"max_idle_time_closed": s.store.DBStats().MaxIdleTimeClosed,
-			"max_lifetime_closed":  s.store.DBStats().MaxLifetimeClosed,
-		},
+		"db": func() map[string]any {
+			dbStats := s.store.DBStats()
+			return map[string]any{
+				"max_open_connections": dbStats.MaxOpenConnections,
+				"open_connections":     dbStats.OpenConnections,
+				"in_use":               dbStats.InUse,
+				"idle":                 dbStats.Idle,
+				"wait_count":           dbStats.WaitCount,
+				"wait_duration":        dbStats.WaitDuration.String(),
+				"max_idle_closed":      dbStats.MaxIdleClosed,
+				"max_idle_time_closed": dbStats.MaxIdleTimeClosed,
+				"max_lifetime_closed":  dbStats.MaxLifetimeClosed,
+			}
+		}(),
 		"store": map[string]any{
 			"dirty_reply_stats_pending": s.store.DirtyReplyStatsPending(),
 			"sidecar_lru":               s.store.SidecarLRUStats(),

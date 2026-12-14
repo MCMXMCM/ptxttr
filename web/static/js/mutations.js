@@ -5,9 +5,7 @@ import {
   normalizedPubkey,
   normalizePubkey,
   normalizeRelayURL,
-  sessionAuthorLabelFromMetadata,
   setSession,
-  shortPubkey,
   syncProfileFollowGuestAria,
   syncNIP07RelayConfigFromExtension,
   withRelayParams,
@@ -15,7 +13,7 @@ import {
 import { activeSignerState, signEventDraft } from "./signer.js";
 import { initBookmarks, publishSignedEvent } from "./bookmarks.js";
 import { planPublishTargets } from "./publish.js";
-import { fetchMentions, fetchMuteList, fetchViewerProfile, fetchViewerRelayPreferences } from "./relay-reads.js";
+import { fetchLatestReplaceableForWrite, fetchMentions, fetchMuteList, fetchViewerRelayPreferences } from "./relay-reads.js";
 import { pendingPublishStatus, showPublishStatusSheet } from "./publish-status.js";
 import { blossomUploadBlob } from "./blossom.js";
 import { getBlossomServerURLs } from "./sort-prefs.js";
@@ -25,7 +23,7 @@ import { DEFAULT_RELAYS } from "./relay-config.js";
 import { effectiveReadRelays, effectiveWriteRelays, loadRelayConfig, saveRelayConfig } from "./relay-state.js";
 import { hydrateRelayInfoCards, relayHostLabel } from "./relays.js";
 import { followPubkeys, mutePubkeys } from "./relay-utils.js";
-import { updateReplaceableList } from "./replaceable-list.js";
+import { newerListEvent, nextReplaceableCreatedAt, updateReplaceableList } from "./replaceable-list.js";
 
 const MENTION_LIMIT = 12;
 const MENTION_CACHE_LIMIT = 24;
@@ -1555,48 +1553,13 @@ function bindComposer(root) {
   });
 }
 
-function assignIfEmpty(form, name, value) {
-  const input = form.elements.namedItem(name);
-  if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) return;
-  if (input.value.trim() !== "") return;
-  input.value = String(value || "");
-}
-
-async function loadProfileMetadata(form, statusNode) {
-  const pubkey = normalizedPubkey();
-  if (!pubkey) {
-    if (statusNode) statusNode.textContent = "Log in with a signing-capable method to edit profile metadata.";
-    return;
+function profileContent(event) {
+  if (!event) return {};
+  const content = JSON.parse(event.content);
+  if (!content || typeof content !== "object" || Array.isArray(content)) {
+    throw new Error("Could not read the current profile metadata.");
   }
-  try {
-    const metadata = await fetchViewerProfile(pubkey);
-    assignIfEmpty(form, "display_name", metadata.display_name);
-    assignIfEmpty(form, "name", metadata.name);
-    assignIfEmpty(form, "about", metadata.about);
-    assignIfEmpty(form, "picture", metadata.picture);
-    assignIfEmpty(form, "website", metadata.website);
-    assignIfEmpty(form, "nip05", metadata.nip05);
-    assignIfEmpty(form, "lud16", metadata.lud16);
-    const pk = normalizedPubkey();
-    if (pk) {
-      const nextLabel = sessionAuthorLabelFromMetadata(metadata, pk);
-      if (nextLabel !== shortPubkey(pk)) setSession({ ...getSession(), profileLabel: nextLabel });
-    }
-    if (statusNode) statusNode.textContent = "Profile metadata loaded. Publish to update relays.";
-  } catch {
-    if (statusNode) statusNode.textContent = "Could not load cached profile metadata.";
-  }
-}
-
-function collectMetadataContent(form) {
-  const values = Object.fromEntries(new FormData(form).entries());
-  const output = {};
-  Object.entries(values).forEach(([key, raw]) => {
-    const value = String(raw || "").trim();
-    if (!value) return;
-    output[key] = value;
-  });
-  return output;
+  return content;
 }
 
 function normalizeRelayUsage(raw) {
@@ -1634,15 +1597,15 @@ function relayCardHTML(relay, {
   const actionsHTML = actionHTML ? `<span class="relay-card-actions">${actionHTML}</span>` : "";
   return `<li class="relay-card" data-relay-info-card data-relay-url="${escapeHTML(relay)}"${itemAttrs ? ` ${itemAttrs}` : ""}>
     <span class="relay-card-icon" data-relay-icon aria-hidden="true">${escapeHTML(relayFallbackGlyph(relay))}</span>
-    <span class="relay-card-main">
+    <div class="relay-card-main">
       <span class="relay-card-header">
         <strong class="relay-card-title" data-relay-title>${escapeHTML(displayTitle)}</strong>
         ${metaHTML}
       </span>
       <code class="relay-card-url relay-url-popover" data-check-relay="${escapeHTML(relay)}" tabindex="0" role="button">${escapeHTML(relay)}</code>
       <span class="muted relay-card-description" data-relay-description hidden></span>
-      <span class="relay-card-nips" data-relay-nips hidden></span>
-    </span>
+      <div class="relay-card-nips" data-relay-nips hidden></div>
+    </div>
     ${actionsHTML}
   </li>`;
 }
@@ -1703,10 +1666,29 @@ function renderOutboxSummary(node, payload) {
     return;
   }
   if (active.length === 0) {
-    node.textContent = `${cachedHintAuthorCount} of ${feedAuthorCount} feed authors have cached NIP-65 hints. Using effective defaults until outbox routes warm up.`;
+    node.textContent = `${cachedHintAuthorCount} of ${feedAuthorCount} feed authors with cached NIP-65 hints. Using effective defaults until outbox routes warm up.`;
     return;
   }
-  node.textContent = `${cachedHintAuthorCount} of ${feedAuthorCount} feed authors have cached NIP-65 hints. ${active.length} active outbox relay${active.length === 1 ? "" : "s"} currently cover those routes.`;
+  node.textContent = `${cachedHintAuthorCount} of ${feedAuthorCount} feed authors with cached NIP-65 hints. ${active.length} active outbox relay${active.length === 1 ? "" : "s"}.`;
+}
+
+function humanizeRelayTag(raw) {
+  const value = String(raw || "").trim().toLowerCase();
+  if (!value) return "";
+  const labels = {
+    published_kind10002: "NIP-65",
+    kind10002: "NIP-65",
+    follow_list: "Follow list",
+    event_hints: "Event hints",
+    relay_hints: "Relay hints",
+    profile_hints: "Profile hints",
+    outbox: "Outbox",
+    default: "Default",
+    local: "Cached",
+    remote: "Relay",
+  };
+  if (labels[value]) return labels[value];
+  return value.replace(/_/g, " ");
 }
 
 function renderInsightRelayList(node, relays, emptyMessage, options = {}) {
@@ -1720,10 +1702,13 @@ function renderInsightRelayList(node, relays, emptyMessage, options = {}) {
     const relay = normalizeRelayURL(item?.url || "");
     if (!relay) return "";
     const usage = normalizeRelayUsage(item?.usage);
-    const sources = Array.isArray(item?.sources) ? item.sources.map((source) => String(source || "").trim()).filter(Boolean) : [];
-    const status = String(item?.status || "").trim();
-    const confidence = String(item?.confidence || "").trim();
-    const meta = [relayUsageLabel(usage), sources.join("+"), confidence, status].filter(Boolean).join(" | ");
+    const sources = Array.isArray(item?.sources)
+      ? item.sources.map((source) => humanizeRelayTag(source)).filter(Boolean)
+      : [];
+    const status = humanizeRelayTag(item?.status);
+    const parts = [relayUsageLabel(usage), ...sources];
+    if (status && status !== "Cached") parts.push(status);
+    const meta = [...new Set(parts)].filter(Boolean).join(" · ");
     const addButton = showAdd
       ? `<button type="button" data-relay-preference-suggested="${escapeHTML(relay)}" data-relay-preference-suggested-usage="${escapeHTML(usage)}">add</button>`
       : "";
@@ -2140,46 +2125,61 @@ function bindRelayPreferences(root) {
 function bindProfileMetadataForm(root) {
   const form = root.querySelector("[data-profile-metadata-form]");
   if (!(form instanceof HTMLFormElement) || form._ptxtProfileFormBound) return;
-  form._ptxtProfileFormBound = true;
   const statusNode = form.querySelector("[data-profile-metadata-status]");
   const submitButton = form.querySelector("[data-profile-metadata-submit]");
-  void loadProfileMetadata(form, statusNode);
+  const owner = normalizedPubkey();
+  if (!owner) return;
+  form._ptxtProfileFormBound = true;
+  const fields = Array.from(form.querySelectorAll("input[name], textarea[name]"));
+  let previousEvent;
+  submitButton.disabled = true;
+  void fetchLatestReplaceableForWrite(owner, 0).then((event) => {
+    const content = profileContent(event);
+    for (const field of fields) field.defaultValue = String(content[field.name] ?? "");
+    previousEvent = event;
+    submitButton.disabled = false;
+    statusNode.textContent = event ? "Profile loaded." : "No existing profile found on your relays.";
+  }).catch(() => {
+    statusNode.textContent = "Could not load profile metadata. Reload to try again.";
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (submitButton.disabled) return;
     const signer = activeSignerState();
-    if (!signer.isLoggedIn || !signer.canSign) {
-      if (statusNode) statusNode.textContent = "A signing-capable login is required.";
+    if (!signer.canSign || signer.pubkey !== owner) {
+      statusNode.textContent = "Reload the editor for the current signing account.";
       return;
     }
-    const content = collectMetadataContent(form);
-    if (Object.keys(content).length === 0) {
-      if (statusNode) statusNode.textContent = "Add at least one metadata field before publishing.";
+    const changes = fields.filter((field) => field.value.trim() !== field.defaultValue.trim())
+      .map((field) => [field.name, field.value.trim()]);
+    if (!changes.length) {
+      statusNode.textContent = "No profile changes to publish.";
       return;
     }
-    const draft = {
-      kind: 0,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [],
-      content: JSON.stringify(content),
-    };
-    if (submitButton instanceof HTMLButtonElement) submitButton.disabled = true;
-    if (statusNode) statusNode.textContent = "Signing metadata event...";
+    submitButton.disabled = true;
     try {
+      const latest = newerListEvent(previousEvent, await fetchLatestReplaceableForWrite(owner, 0));
+      const content = profileContent(latest);
+      for (const [key, value] of changes) {
+        if (value) content[key] = value;
+        else delete content[key];
+      }
+      const draft = {
+        kind: 0,
+        created_at: nextReplaceableCreatedAt(latest, Math.floor(Date.now() / 1000)),
+        tags: latest?.tags || [],
+        content: JSON.stringify(content),
+      };
+      statusNode.textContent = "Signing metadata event...";
       const signed = await signEventDraft(draft, getSession());
+      if (signed.pubkey !== owner) throw new Error("The signer selected a different account.");
       if (statusNode) statusNode.textContent = "Publishing metadata...";
       await publishSignedEvent(signed);
+      previousEvent = signed;
+      for (const [key, value] of changes) form.elements.namedItem(key).defaultValue = value;
       if (statusNode) statusNode.textContent = "Profile metadata published.";
-      try {
-        const meta = JSON.parse(signed.content || "{}");
-        const pk = normalizedPubkey();
-        const display = String(meta.display_name ?? "").trim();
-        const name = String(meta.name ?? "").trim();
-        if (pk && (display || name)) {
-          setSession({ ...getSession(), profileLabel: display || name });
-        }
-      } catch {
-        /* ignore */
-      }
+      const label = String(content.display_name || content.name || "").trim();
+      if (normalizedPubkey() === owner) setSession({ ...getSession(), profileLabel: label });
     } catch (error) {
       if (statusNode) statusNode.textContent = error instanceof Error ? error.message : "Metadata publish failed.";
     } finally {

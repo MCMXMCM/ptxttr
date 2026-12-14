@@ -87,8 +87,8 @@ func TestWrapBodyLinesAddsEllipsisOnOverflow(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d", len(lines))
 	}
-	if !strings.HasSuffix(lines[2], "…") {
-		t.Fatalf("expected last line to end with …, got %q", lines[2])
+	if !strings.HasSuffix(lines[2], "...") {
+		t.Fatalf("expected last line to end with ..., got %q", lines[2])
 	}
 }
 

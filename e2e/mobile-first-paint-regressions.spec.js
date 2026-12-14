@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
@@ -7,12 +8,7 @@ async function holdInitialAppBundle(page) {
   const gate = new Promise((resolve) => {
     release = resolve;
   });
-  await page.route("**/static/build/*.js*", async (route) => {
-    const pathname = new URL(route.request().url()).pathname;
-    if (!/\/(?:entry|guest)\.js$/.test(pathname)) {
-      await route.continue();
-      return;
-    }
+  await page.route(/\/static\/(?:[0-9a-f]{12}\/)?build\/(?:entry|guest)\.js(?:\?.*)?$/, async (route) => {
     await gate;
     await route.continue();
   });
@@ -25,8 +21,28 @@ async function waitForFirstPaintStyles(page) {
   await page.evaluate(() => document.fonts?.ready);
 }
 
+test("search preserves a query typed before the app finishes loading", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const releaseBundle = await holdInitialAppBundle(page);
+  try {
+    await page.goto("/search", { waitUntil: "commit" });
+    const input = page.getByRole("searchbox", { name: "Search cached notes" }).filter({ visible: true });
+    await input.fill("library");
+    const hydrated = page.evaluate(() => new Promise(resolve => {
+      document.addEventListener("page:load", () => resolve(true), { once: true });
+    }));
+    releaseBundle();
+    await hydrated;
+    await expect(input).toHaveValue("library");
+    await input.press("Enter");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("library");
+  } finally {
+    releaseBundle();
+  }
+});
+
 test("server media grid reserves thread geometry across hydration", async ({ browser, request }) => {
-  const noteID = "4".repeat(64);
+  const noteID = randomBytes(32).toString("hex");
   const authorID = "3".repeat(64);
   const port = Number(process.env.PTXT_E2E_PORT || 18080);
   const mediaURLs = ["a", "b", "c"].map(
@@ -97,8 +113,45 @@ test("server media grid reserves thread geometry across hydration", async ({ bro
   }
 });
 
+for (const [shape, width, height] of [["portrait", 600, 1000], ["panorama", 1200, 300]]) {
+  test(`a single ${shape} image fits its note before and after hydration`, async ({ page, request }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const id = randomBytes(32).toString("hex");
+    const mediaURL = new URL("/static/img/test-image.svg", test.info().project.use.baseURL).href;
+    await page.route(mediaURL, route => route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`,
+    }));
+    expect((await request.post(`/debug/seed-note?id=${id}&content=${encodeURIComponent(mediaURL)}`)).ok()).toBeTruthy();
+    const releaseBundle = await holdInitialAppBundle(page);
+    try {
+      await page.goto(`/thread/${id}`, { waitUntil: "commit" });
+      const grid = page.locator(`#thread-focus #note-${id} .note-media-grid:visible`);
+      const img = grid.locator("img");
+      const checkFit = async () => {
+        await img.evaluate(node => node.decode());
+        const frame = await grid.boundingBox();
+        const image = await img.boundingBox();
+        expect(Math.abs(frame.height - frame.width * height / width)).toBeLessThan(2);
+        expect(Math.abs(image.y - frame.y)).toBeLessThan(1);
+        expect(Math.abs(image.height - frame.height)).toBeLessThan(1);
+        await expect(img).toHaveCSS("object-fit", "contain");
+      };
+      await waitForFirstPaintStyles(page);
+      await checkFit();
+      releaseBundle();
+      await expect(grid).toHaveAttribute("data-media-grid-bound", "1");
+      await checkFit();
+      await img.click();
+      await expect(page.locator("dialog[open] img")).toHaveAttribute("src", mediaURL);
+    } finally {
+      releaseBundle();
+    }
+  });
+}
+
 test("capped seven-image SSR grid keeps desktop geometry and requests", async ({ browser, request }) => {
-  const noteID = "9".repeat(64);
+  const noteID = randomBytes(32).toString("hex");
   const authorID = "a".repeat(64);
   const port = Number(process.env.PTXT_E2E_PORT || 18080);
   const mediaURLs = Array.from(
@@ -134,7 +187,7 @@ test("capped seven-image SSR grid keeps desktop geometry and requests", async ({
       height: node.getBoundingClientRect().height,
       gridHeight: node.querySelector(".note-media-grid")?.getBoundingClientRect().height,
       lines: [...node.querySelectorAll(".ascii-line")]
-        .filter((line) => getComputedStyle(line).display !== "none")
+        .filter((line) => line.getClientRects().length > 0)
         .map((line) => line.innerText),
     });
     const before = await note.evaluate(noteState);
@@ -195,7 +248,7 @@ test("ASCII enhancement reuses a failed single-image grid at its 4:3 fallback", 
       grid: note.querySelector(".note-media-grid-wrap") === originalGrid,
       image: note.querySelector(".note-media-grid-wrap img") === originalImage,
       bound: hydratedGrid?.dataset.mediaGridBound,
-      aspectRatio: getComputedStyle(hydratedGrid).aspectRatio,
+      aspectRatio: getComputedStyle(originalImage).aspectRatio,
       heightDelta: Math.abs(after.height - before.height),
     };
   });
@@ -203,13 +256,13 @@ test("ASCII enhancement reuses a failed single-image grid at its 4:3 fallback", 
     grid: true,
     image: true,
     bound: "1",
-    aspectRatio: "4 / 3",
+    aspectRatio: "auto 4 / 3",
     heightDelta: 0,
   });
 });
 
 test("media-off first paint keeps URLs and does not reserve a visible grid", async ({ browser, request }) => {
-  const noteID = "8".repeat(64);
+  const noteID = randomBytes(32).toString("hex");
   const authorID = "7".repeat(64);
   const port = Number(process.env.PTXT_E2E_PORT || 18080);
   const imageURL = `http://127.0.0.1:${port}/static/img/ascritch.png?media-off=1`;
@@ -235,7 +288,7 @@ test("media-off first paint keeps URLs and does not reserve a visible grid", asy
     const beforeState = await note.evaluate((node) => ({
       height: Math.round(node.getBoundingClientRect().height),
       lines: [...node.querySelectorAll(".ascii-line")]
-        .filter((line) => getComputedStyle(line).display !== "none")
+        .filter((line) => line.getClientRects().length > 0)
         .map((line) => line.innerText),
     }));
     releaseBundle();
@@ -247,7 +300,7 @@ test("media-off first paint keeps URLs and does not reserve a visible grid", asy
     const afterState = await note.evaluate((node) => ({
       height: Math.round(node.getBoundingClientRect().height),
       lines: [...node.querySelectorAll(".ascii-line")]
-        .filter((line) => getComputedStyle(line).display !== "none")
+        .filter((line) => line.getClientRects().length > 0)
         .map((line) => line.innerText),
     }));
     expect(
@@ -261,7 +314,7 @@ test("media-off first paint keeps URLs and does not reserve a visible grid", asy
 });
 
 test("long feed note first paint matches its hydrated truncated height", async ({ browser, request }) => {
-  const noteID = "6".repeat(64);
+  const noteID = randomBytes(32).toString("hex");
   const authorID = "5".repeat(64);
   const content = "server rendered long note content ".repeat(24);
   const seeded = await request.post(

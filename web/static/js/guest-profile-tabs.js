@@ -1,3 +1,6 @@
+import { wireAvatarImageFallbacks } from "./layout.js";
+import { initViewMore } from "./notes.js";
+
 const loaded = new Set(["posts", "identifiers", "relays"]);
 
 function fragmentForInput(input) {
@@ -8,17 +11,18 @@ async function loadPanel(fragment) {
 	if (!fragment || loaded.has(fragment)) return;
 	const panel = document.querySelector(`#user-panel-${CSS.escape(fragment)}`);
 	if (!(panel instanceof HTMLElement)) return;
+	const target = (fragment === "replies" || fragment === "media")
+		? (panel.querySelector("[data-profile-feed]") || panel)
+		: panel;
 	const url = new URL(window.location.href);
 	url.searchParams.set("fragment", fragment);
 	try {
 		const response = await fetch(url.pathname + url.search, { headers: { Accept: "text/html" } });
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		const html = await response.text();
-		if (fragment === "replies") {
-			const feed = panel.querySelector('[data-profile-feed="replies"]');
-			if (!(feed instanceof HTMLElement)) throw new Error("Missing replies feed");
-			feed.innerHTML = html.trim() || '<p class="muted">Nothing cached for this tab.</p>';
-			const pager = panel.querySelector('[data-load-more][data-fragment="replies"]');
+		target.innerHTML = html.trim() || '<p class="muted">Nothing cached for this tab.</p>';
+		if (fragment === "replies" || fragment === "media") {
+			const pager = panel.querySelector(`[data-load-more][data-fragment="${CSS.escape(fragment)}"]`);
 			if (pager instanceof HTMLButtonElement) {
 				const hasMore = response.headers.get("X-Ptxt-Has-More") === "1";
 				pager.dataset.cursor = response.headers.get("X-Ptxt-Cursor") || "";
@@ -28,15 +32,15 @@ async function loadPanel(fragment) {
 			}
 			const { initFeedLoadMore } = await import("./feed.js");
 			initFeedLoadMore(panel);
-		} else {
-			panel.innerHTML = html.trim() || '<p class="muted">Nothing cached for this tab.</p>';
 		}
 		loaded.add(fragment);
+		initViewMore(panel);
+		wireAvatarImageFallbacks(panel);
 		const { refreshAscii } = await import("./ascii.js");
 		refreshAscii(panel);
 	} catch {
-		panel.innerHTML = '<p class="muted">This tab could not be loaded. <button type="button" data-profile-tab-retry>Retry</button></p>';
-		panel.querySelector("[data-profile-tab-retry]")?.addEventListener("click", () => void loadPanel(fragment), { once: true });
+		target.innerHTML = '<p class="muted">This tab could not be loaded. <button type="button" data-profile-tab-retry>Retry</button></p>';
+		target.querySelector("[data-profile-tab-retry]")?.addEventListener("click", () => void loadPanel(fragment), { once: true });
 	}
 }
 

@@ -39,12 +39,7 @@ func (s *Server) shouldDeferGuestLoggedOutFeedFirstPage(req feedRequest) bool {
 	return s == nil || (!s.runtimeCapabilities().LocalFirst && deferGuestLoggedOutFeedFirstPage(req))
 }
 
-// homeFeedShellPageData returns feed chrome for SSR: heading fields, cached trending,
-// and profiles from trending. The feed body is filled only from the in-memory guest
-// TTL cache when WoT is off (firehose path); WoT-on canonical default-seed shells
-// intentionally omit persisted SQLite snapshot notes here so SSR never blocks on large
-// snapshot JSON—notes load later via client hydration / async warmers. For WoT-enabled guests we
-// avoid cohort resolution on this path; first paint stays bounded.
+// homeFeedShellPageData restores the published first page without resolving the follow graph.
 func (s *Server) homeFeedShellPageData(ctx context.Context, req feedRequest) FeedPageData {
 	data := s.feedHeadingData(req)
 	tf := normalizeTrendingTimeframe(req.Timeframe)
@@ -102,7 +97,7 @@ func (s *Server) homeFeedShellPageData(ctx context.Context, req feedRequest) Fee
 		}
 	}
 	// Durable canonical snapshots are bounded first-page payloads built by the
-	// hot loop, so restoring one here gives anonymous SSR useful feed HTML
+	// guest scheduler, so restoring one here gives anonymous SSR useful feed HTML
 	// without resolving the WoT cohort or touching relays on the request path.
 	if len(data.Feed) == 0 {
 		s.mergeGuestCanonicalSnapshotIntoShell(ctx, &data, req)
@@ -114,7 +109,7 @@ func (s *Server) homeFeedShellPageData(ctx context.Context, req feedRequest) Fee
 }
 
 // mergeGuestCanonicalSnapshotIntoShell fills the feed from durable canonical
-// guest snapshots for recent/trend24h/trend7d (see feed_default_seed_hot).
+// guest snapshots for recent/trend24h/trend7d.
 func (s *Server) mergeGuestCanonicalSnapshotIntoShell(ctx context.Context, data *FeedPageData, req feedRequest) {
 	if s == nil || s.store == nil || data == nil || len(data.Feed) > 0 {
 		return
@@ -146,18 +141,4 @@ func (s *Server) mergeGuestCanonicalTrendSnapshotIntoShell(ctx context.Context, 
 		return
 	}
 	s.mergeGuestCanonicalSnapshotIntoShell(ctx, data, req)
-}
-
-// scheduleGuestFeedFragmentWarm precomputes the logged-out first feed fragment
-// in the background so the browser's ?fragment=1 request often hits the guest
-// TTL cache. Deduplicated per cache key via beginRefresh.
-func (s *Server) scheduleGuestFeedFragmentWarm(req feedRequest) {
-	if s == nil || !deferGuestLoggedOutFeedFirstPage(req) || !s.allowLegacyWarmers() {
-		return
-	}
-	s.runBackgroundUserAsync(func() {
-		ctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
-		defer cancel()
-		s.tryWarmDeferredGuestFeedFragmentIfCold(ctx, req)
-	})
 }

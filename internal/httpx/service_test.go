@@ -245,45 +245,6 @@ func TestAppShellKeepsPersonalizedRoutesPrivate(t *testing.T) {
 	}
 }
 
-func TestDefaultSeedSnapshotSurvivesEmptyPeriodicRefresh(t *testing.T) {
-	srv, st := testServer(t)
-	ctx := context.Background()
-	note := nostrx.Event{
-		ID:        strings.Repeat("c", 64),
-		PubKey:    strings.Repeat("d", 64),
-		CreatedAt: time.Now().Unix() - 60,
-		Kind:      nostrx.KindTextNote,
-		Content:   "snapshot-only note",
-	}
-	snap := &store.DefaultSeedGuestFeedSnapshot{
-		RelaysHash:       "",
-		Feed:             []nostrx.Event{note},
-		ReferencedEvents: map[string]nostrx.Event{},
-		ReplyCounts:      map[string]int{},
-		ReactionTotals:   map[string]int{},
-		ReactionViewers:  map[string]string{},
-		Profiles:         map[string]store.DefaultSeedProfileSnap{},
-		Cursor:           0,
-		CursorID:         "",
-		HasMore:          false,
-		ComputedAtUnix:   time.Now().Unix(),
-	}
-	if err := st.SaveEvent(ctx, note); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetDefaultSeedGuestFeedSnapshot(ctx, snap); err != nil {
-		t.Fatalf("set snapshot: %v", err)
-	}
-	srv.tryPeriodicCanonicalDefaultSeedGuestFeed(ctx)
-	got, ok, err := st.GetDefaultSeedGuestFeedSnapshot(ctx)
-	if err != nil {
-		t.Fatalf("get snapshot: %v", err)
-	}
-	if !ok || len(got.Feed) != 1 || got.Feed[0].ID != note.ID {
-		t.Fatalf("expected snapshot to survive empty periodic refresh, got ok=%v feed=%v", ok, got)
-	}
-}
-
 func TestGuestFeedCacheKeyLoggedOutFirehose(t *testing.T) {
 	srv, _ := testServer(t)
 	ctx := context.Background()
@@ -2441,9 +2402,6 @@ func TestLoggedOutFeedAllowsExplicitRecent(t *testing.T) {
 	if data.FeedSort != feedSortRecent {
 		t.Fatalf("FeedSort = %q, want %q", data.FeedSort, feedSortRecent)
 	}
-	if got := srv.feedNewerCount(ctx, feedRequest{Limit: 30, SortMode: "recent"}); got != 2 {
-		t.Fatalf("feedNewerCount = %d, want 2", got)
-	}
 }
 
 func TestFeedSortForPubkeyRespectsSessionState(t *testing.T) {
@@ -2765,7 +2723,7 @@ func TestFeedDataLoggedOutSeededTrendMissingFollowGraphReturnsEmptyFast(t *testi
 	}
 }
 
-func TestPrewarmDefaultLoggedOutSeedPopulatesSeededTrending(t *testing.T) {
+func TestGuestTrendingUsesStoredSeedAndReplies(t *testing.T) {
 	srv, _ := newTestServer(t, testServerOptions{relayTimeout: 50 * time.Millisecond})
 	ctx := context.Background()
 
@@ -2810,19 +2768,12 @@ func TestPrewarmDefaultLoggedOutSeedPopulatesSeededTrending(t *testing.T) {
 
 	relayEvents := []nostrx.Event{fnostrToNostrxEvent(seedFollow), fnostrToNostrxEvent(firstHopNote)}
 	relayEvents = append(relayEvents, replyEvents...)
-	relay := newRelayWithEvents(t, relayEvents)
-	defer relay.Close()
-
-	relayURL := wsURL(relay.URL)
-	srv.cfg.DefaultRelays = []string{relayURL}
-	srv.cfg.MetadataRelays = []string{relayURL}
-
-	seedNPub := nostrx.EncodeNPub(seedFollow.PubKey.Hex())
-	if err := srv.prewarmLoggedOutSeedNow(ctx, seedNPub, defaultLoggedOutWOTDepth); err != nil {
-		t.Fatalf("prewarmLoggedOutSeedNow() error = %v", err)
+	for _, event := range relayEvents {
+		if err := srv.store.SaveEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
 	}
-	srv.crawlSeedTick()
-
+	seedNPub := nostrx.EncodeNPub(seedFollow.PubKey.Hex())
 	seedPubkey, err := nostrx.DecodeIdentifier(seedNPub)
 	if err != nil {
 		t.Fatalf("DecodeIdentifier(seedNPub) error = %v", err)
@@ -3405,7 +3356,7 @@ func TestReadsHandlerRespectsSeededLoggedOutWebOfTrustParams(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `data-reads`) || !strings.Contains(body, "within 1 degrees of Gigi's follow graph") {
+	if !strings.Contains(body, `data-reads`) || !strings.Contains(body, "within 1 degree of Gigi's follow graph") {
 		t.Fatalf("expected logged-out reads document to use protected default seed copy, got: %s", body)
 	}
 	if strings.Contains(body, "seed first hop read") || strings.Contains(body, "seed second hop read") || strings.Contains(body, "seed outsider read") {
@@ -4692,7 +4643,7 @@ func TestFetchAuthorsPageFeedFullCacheSkipsRefresh(t *testing.T) {
 	}
 }
 
-func TestFetchAuthorsPageProfileFullCacheRefreshesFirstPage(t *testing.T) {
+func TestProfilePostsPageWarmCacheRefreshesInBackground(t *testing.T) {
 	srv, st := newTestServer(t, testServerOptions{relayTimeout: 50 * time.Millisecond})
 	ctx := context.Background()
 	fresh := signedMutationEvent(t, nostrx.KindTextNote, "fresh relay note", nil)
@@ -4712,13 +4663,19 @@ func TestFetchAuthorsPageProfileFullCacheRefreshesFirstPage(t *testing.T) {
 	relay := newRelayWithEvents(t, []nostrx.Event{fresh})
 	defer relay.Close()
 
-	events, _ := srv.fetchAuthorsPage(ctx, strings.Repeat("f", 64), []string{pubkey}, 0, "", 30, []string{wsURL(relay.URL)}, "profile", pubkey, nil, false)
-	if len(events) == 0 {
-		t.Fatalf("expected profile page results")
+	events, more := srv.profilePostsPage(ctx, pubkey, 0, "", 30, []string{wsURL(relay.URL)}, false)
+	if len(events) != 30 || !more || events[0].Content != "cached" {
+		t.Fatalf("expected the cached page immediately (got %d posts, more=%t)", len(events), more)
 	}
-	if events[0].ID != fresh.ID {
-		t.Fatalf("expected refreshed latest profile note %s at top, got %s", fresh.ID, events[0].ID)
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if stored, err := st.GetEvent(ctx, fresh.ID); err != nil {
+			t.Fatal(err)
+		} else if stored != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	t.Fatal("new relay post did not reach the cache")
 }
 
 func TestDefaultFeedRefreshGuardDeduplicatesInFlight(t *testing.T) {

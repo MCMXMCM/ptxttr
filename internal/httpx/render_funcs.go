@@ -160,7 +160,8 @@ func templateFuncs() template.FuncMap {
 		"asciiAuthor":                    asciiAuthor,
 		"asciiBoxLine":                   asciiBoxLine,
 		"asciiBoxLines":                  asciiBoxLines,
-		"asciiFeedNotePreview":           asciiFeedNotePreviewFor,
+		"asciiNotePreview":               asciiNotePreviewFor,
+		"noteMediaModes":                 noteMediaModes,
 		"asciiFeedViewMorePad":           asciiFeedViewMorePad,
 		"asciiNoteCollapsedFooterFill":   asciiNoteCollapsedFooterFill,
 		"asciiReferencePlaceholderLines": asciiReferencePlaceholderLines,
@@ -198,7 +199,6 @@ func templateFuncs() template.FuncMap {
 		"mediaGridVisibleItems":          mediaGridVisibleItems,
 		"mediaGridAspectRatio":           mediaGridAspectRatio,
 		"mediaGridAspectStyle":           mediaGridAspectStyle,
-		"threadContinueThreadHref":       threadContinueThreadHref,
 		"hnPathIndentPx":                 hnPathIndentPx,
 		"add":                            func(a, b int) int { return a + b },
 		"sub":                            func(a, b int) int { return a - b },
@@ -651,7 +651,11 @@ func profileWebsiteURL(website string) string {
 		return ""
 	}
 	if u, err := url.Parse(trimmed); err == nil && u.Scheme != "" {
-		return trimmed
+		scheme := strings.ToLower(u.Scheme)
+		if scheme == "http" || scheme == "https" {
+			return trimmed
+		}
+		return ""
 	}
 	return "https://" + trimmed
 }

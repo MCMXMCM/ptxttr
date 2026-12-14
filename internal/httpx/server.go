@@ -25,15 +25,7 @@ import (
 var serverCloseTimeout = 5 * time.Second
 
 type Server struct {
-	cfg config.Config
-	// seedCrawlViewerHex is the WoT center (hex) used by the seed-contact
-	// crawler for outbox routing; set by successful prewarmLoggedOutSeedNow.
-	seedCrawlViewerHex string
-	seedCrawlViewerMu  sync.RWMutex
-	// loggedOutSeedCenterHex is the bootstrap WoT center whose resolved-author
-	// cache must be invalidated when the seed-contact frontier expands.
-	loggedOutSeedCenterHex   string
-	loggedOutSeedCenterMu    sync.RWMutex
+	cfg                      config.Config
 	store                    *store.Store
 	nostr                    *nostrx.Client
 	templates                *template.Template
@@ -53,16 +45,16 @@ type Server struct {
 	guestProfileCountsCache  *ttlCache[store.ProfileTimelineCounts]
 	threadTelemetry          *threadTelemetryHub
 	readsTrendingCache       *ttlCache[[]TrendingNote]
-	relayTrendingCache       *ttlCache[relayTrendingSnapshot]
 	searchLimiter            *searchLimiter
 	anonymousLimiter         *searchLimiter
 	anonymousOptionalLimiter *searchLimiter
 	botLimiter               *searchLimiter
 	viewerLimiter            *searchLimiter
+	allowPrivateAvatarHosts  bool
 	searchGroup              *searchStoreSingleFlight
 	tagGroup                 *tagSingleFlight
 	refreshMu                sync.Mutex
-	inFlight                 map[string]bool
+	inFlight                 map[string]chan struct{}
 	ctx                      context.Context
 	cancel                   context.CancelFunc
 	backgroundWG             sync.WaitGroup
@@ -82,12 +74,10 @@ type Server struct {
 	healthLastProbeMS atomic.Int64
 	healthDegraded    atomic.Bool
 
-	nip50Mu            sync.Mutex
-	nip50FallbackAt    []time.Time
-	seedCrawlIndex     atomic.Uint64
-	hotFeedCrawlCursor atomic.Uint64
-	viewerGraphCursor  atomic.Uint64
-	viewerNoteCursor   atomic.Uint64
+	nip50Mu           sync.Mutex
+	nip50FallbackAt   []time.Time
+	viewerGraphCursor atomic.Uint64
+	viewerNoteCursor  atomic.Uint64
 	// guestSliceCache holds the decoded ready guest slice generation; see
 	// currentGuestSliceView. guestSliceCacheMu serializes rebuilds.
 	guestSliceCache   atomic.Pointer[guestSliceView]
@@ -128,7 +118,6 @@ func New(cfg config.Config, st *store.Store, nostrClient *nostrx.Client) (*Serve
 		guestProfileCountsCache:  newTTLCache[store.ProfileTimelineCounts](guestProfileCountsCacheTTL, guestProfileCountsCacheMaxLen, nil),
 		threadTelemetry:          newThreadTelemetryHub(),
 		readsTrendingCache:       newReadsTrendingCache(),
-		relayTrendingCache:       newRelayTrendingCache(),
 		searchLimiter:            newSearchLimiter(cfg.SearchRateBurst, cfg.SearchRatePerSec),
 		anonymousLimiter:         newSearchLimiter(cfg.AnonymousRateBurst, cfg.AnonymousRatePerSec),
 		anonymousOptionalLimiter: newSearchLimiter(cfg.AnonymousRateBurst, cfg.AnonymousRatePerSec),
@@ -136,7 +125,7 @@ func New(cfg config.Config, st *store.Store, nostrClient *nostrx.Client) (*Serve
 		viewerLimiter:            newSearchLimiter(cfg.ViewerRateBurst, cfg.ViewerRatePerSec),
 		searchGroup:              newSearchStoreSingleFlight(),
 		tagGroup:                 newTagSingleFlight(),
-		inFlight:                 make(map[string]bool),
+		inFlight:                 make(map[string]chan struct{}),
 		userAsyncQueue:           make(chan func(), userAsyncQueueCapacity),
 		relayWriteSem:            make(chan struct{}, userAsyncWorkers),
 	}
@@ -192,19 +181,8 @@ func New(cfg config.Config, st *store.Store, nostrClient *nostrx.Client) (*Serve
 	}
 	// No relays: skip bootstrap loop (tests) to avoid retry spam on sqlite.
 	if server.allowLegacyRelayBackend() && !server.runtimeCapabilities().DesktopShell && (len(server.cfg.DefaultRelays) > 0 || len(server.cfg.MetadataRelays) > 0) {
-		if cfg.GuestSliceV2Enabled {
-			server.runBackground(server.runGuestSliceScheduler)
-			server.runBackground(server.runGuestWALMonitor)
-		} else {
-			server.runBackground(server.runDefaultSeedPrewarmLoop)
-			server.runBackground(server.runDefaultSeedGuestFeedHotLoop)
-			if cfg.HotFeedCrawlerEnabled {
-				server.runBackground(server.runHotFeedCrawler)
-			}
-		}
-	}
-	if server.allowLegacyRelayBackend() && !server.runtimeCapabilities().DesktopShell && !cfg.GuestSliceV2Enabled {
-		server.runBackground(server.runSeedCrawler)
+		server.runBackground(server.runGuestSliceScheduler)
+		server.runBackground(server.runGuestWALMonitor)
 	}
 	if cfg.ViewerCrawlerEnabled && server.allowLegacyRelayBackend() {
 		server.runBackground(server.runViewerCrawler)
@@ -315,9 +293,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/trending", s.handleTrending)
 	mux.HandleFunc("/api/relay-info", s.handleRelayInfo)
 	mux.HandleFunc("/api/guest-feed-status", s.handleGuestFeedStatus)
-	mux.HandleFunc("/api/reply-counts", s.handleReplyCounts)
 	mux.HandleFunc("/api/reaction-stats", s.handleReactionStats)
-	mux.HandleFunc("/api/reactions", s.handleReactionsAPI)
 	mux.HandleFunc("/api/wot-authors", s.handleWoTAuthors)
 	mux.HandleFunc("/api/feed-notes", s.handleFeedNotesAPI)
 	mux.HandleFunc("/api/search-notes", s.handleSearchNotesAPI)
@@ -329,7 +305,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/avatar-meta", s.handleAvatarMetaAPI)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/relay-insight", s.handleRelayInsightAPI)
-	mux.HandleFunc("/api/share-preview", s.handleSharePreviewWarm)
 	mux.HandleFunc("/api/shares", s.handleCreateShare)
 	if s.cfg.Debug {
 		mux.HandleFunc("/debug/cache", s.handleDebugCache)

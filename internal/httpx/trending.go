@@ -37,13 +37,14 @@ func (s *Server) recomputeTrending(ctx context.Context) {
 				_, _ = s.computeAndStoreTrending(ctx, timeframe, now)
 			}
 			req := s.canonicalDefaultLoggedOutGuestFeedRequest()
-			if cohort, ok := s.hotFeedCohortFromRequest(ctx, "default_seed", req); ok {
-				cohortKey := authorsCacheKey(cohort.authors)
+			resolved := s.resolveRequestAuthors(ctx, req.Pubkey, req.SeedPubkey, req.Relays, req.WoT)
+			if authors := resolved.cohortAuthors(); len(authors) > 0 {
+				cohortKey := authorsCacheKey(authors)
 				for _, timeframe := range frames {
 					if ctx.Err() != nil {
 						return
 					}
-					s.warmCohortTrendingIfStale(ctx, timeframe, cohortKey, cohort.authors, minRecompute, now, "trending.default_seed.warm")
+					s.warmCohortTrendingIfStale(ctx, timeframe, cohortKey, authors, minRecompute, now, "trending.default_seed.warm")
 				}
 			}
 		})

@@ -6,7 +6,7 @@ import { applyAsciiMentionsToShell } from "./nip27.js";
 import { appendFeedContextElements } from "./reply-feed-context.js";
 import { replyLabelForCount } from "./reply-label.js";
 import { rootIDForEvent } from "./thread-tags.js";
-import { setAvatarImageSource } from "./avatar-cache.js";
+import { setAvatarImageSource } from "./render-utils.js";
 import { parsePollEvent, hydrateVisiblePolls } from "./poll.js";
 
 export { relativeAge } from "./relative-time.js";

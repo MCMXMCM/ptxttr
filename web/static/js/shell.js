@@ -430,7 +430,7 @@ export function leftRail(active = "") {
         ${navLink("/settings", "=", "Settings", active)}
         ${navLink("/about", "i", "About", active)}
       </nav>
-      <button type="button" class="rail-post" data-post-trigger>Post</button>
+      <button type="button" class="rail-post" data-post-trigger hidden>Post</button>
       <div class="rail-user">
         <a href="/login" class="rail-user-profile" data-session-user-link data-relay-aware aria-label="Log in">
           <img src="" alt="" loading="lazy" decoding="async" data-session-avatar hidden>
@@ -575,30 +575,10 @@ export function readsRightRail(timeframe, searchQuery = "") {
   `;
 }
 
-/**
- * Static right rail for non-feed routes. Set `trending: false` to match server
- * pages that set HideTrendingRail until client hydration fills the route.
- * @param {string} searchQuery
- * @param {{ trending?: boolean, mode?: string }} [opts]
- */
-export function staticRightRail(searchQuery = "", { trending = true, mode = "notes" } = {}) {
-  const trendingPanel = trending
-    ? `
-      <section class="trending-panel">
-        <h2>Trending</h2>
-        <label class="trending-filter">Timeframe
-          <select disabled>
-            <option>24hr</option>
-            <option>1 Week</option>
-          </select>
-        </label>
-        <p class="muted">Trending placeholders appear here outside the feed page.</p>
-      </section>`
-    : "";
+export function staticRightRail(searchQuery = "", { mode = "notes" } = {}) {
   return `
     <aside class="right-rail">
       ${railSearch(mode === "users" ? "Search users" : "Search notes", searchQuery, mode)}
-      ${trendingPanel}
     </aside>
   `;
 }

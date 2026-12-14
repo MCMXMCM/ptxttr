@@ -20,8 +20,8 @@ const (
 	guestFeedPageCacheMaxLen = 256
 	anonymousHTMLCacheTTL    = 30 * time.Second
 	anonymousHTMLCacheMaxLen = 512
-	relayTrendingCacheTTL    = 2 * time.Minute
-	relayTrendingCacheMaxLen = 8
+	readsTrendingCacheTTL         = 2 * time.Minute
+	readsTrendingCacheMaxLen      = 128
 	// Guest profile post/reply/media counts scan every cached note of the
 	// author and every profile tab asks for them, so guests share them for
 	// the guest profile s-maxage.
@@ -121,15 +121,7 @@ func newGuestFeedPageCache() *ttlCache[FeedPageData] {
 }
 
 func newReadsTrendingCache() *ttlCache[[]TrendingNote] {
-	return newTTLCache(relayTrendingCacheTTL, relayTrendingCacheMaxLen*16, cloneTrendingNotes)
-}
-
-type relayTrendingSnapshot struct {
-	Events []nostrx.Event
-}
-
-func newRelayTrendingCache() *ttlCache[relayTrendingSnapshot] {
-	return newTTLCache(relayTrendingCacheTTL, relayTrendingCacheMaxLen, cloneRelayTrendingSnapshot)
+	return newTTLCache(readsTrendingCacheTTL, readsTrendingCacheMaxLen, cloneTrendingNotes)
 }
 
 func (c *ttlCache[T]) get(key string, now time.Time) (T, bool) {
@@ -273,14 +265,6 @@ func cloneFeedPageData(in FeedPageData) FeedPageData {
 	}
 	if len(in.Relays) > 0 {
 		out.Relays = append([]string(nil), in.Relays...)
-	}
-	return out
-}
-
-func cloneRelayTrendingSnapshot(in relayTrendingSnapshot) relayTrendingSnapshot {
-	out := in
-	if len(in.Events) > 0 {
-		out.Events = append([]nostrx.Event(nil), in.Events...)
 	}
 	return out
 }

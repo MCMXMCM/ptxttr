@@ -87,9 +87,7 @@ func applyDesktopDefaults() error {
 		"PTXT_WARM_WORKERS":                             "1",
 		"PTXT_WARM_QUEUE_CAPACITY":                      "64",
 		"PTXT_HYDRATION_NOTE_REPLIES_BATCH":             "16",
-		"PTXT_GUEST_SLICE_V2":                           "false",
 		"PTXT_HYDRATION_ENABLED":                        "true",
-		"PTXT_SEED_CRAWLER_ENABLED":                     "false",
 		"PTXT_VIEWER_CRAWLER_ENABLED":                   "true",
 		"PTXT_VIEWER_CRAWLER_INTERVAL":                  "30s",
 		"PTXT_VIEWER_CRAWLER_DEGREE2_INTERVAL":          "5m",
@@ -100,7 +98,6 @@ func applyDesktopDefaults() error {
 		"PTXT_VIEWER_CRAWLER_DEGREE3_METADATA_INTERVAL": "24h",
 		"PTXT_VIEWER_CRAWLER_PROFILE_INTERVAL":          "6h",
 		"PTXT_ACTIVE_VIEWER_TRENDING":                   "false",
-		"PTXT_HOT_FEED_CRAWLER_ENABLED":                 "false",
 		"PTXT_COALESCE_ENABLED":                         "false",
 		"PTXT_COMPACT_ON_START":                         "false",
 	}

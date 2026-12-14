@@ -102,6 +102,7 @@ test.describe("thread transition", () => {
     await page.goto("/feed");
     await expect(page.locator(`#feed #note-${ROOT_ID}`)).toBeVisible({ timeout: 30_000 });
 
+    await page.locator(`#feed #note-${ROOT_ID}`).scrollIntoViewIfNeeded();
     const beforeTop = await page.evaluate((id) => {
       const note = document.querySelector(`#feed #note-${id}`);
       return note?.getBoundingClientRect().top ?? Number.NaN;

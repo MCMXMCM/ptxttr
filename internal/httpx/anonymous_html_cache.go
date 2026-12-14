@@ -1,7 +1,6 @@
 package httpx
 
 import (
-	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -25,7 +24,7 @@ func cloneAnonymousHTMLDocument(in anonymousHTMLDocument) anonymousHTMLDocument 
 		out.Body = append([]byte(nil), in.Body...)
 	}
 	if in.Headers != nil {
-		out.Headers = maps.Clone(in.Headers)
+		out.Headers = in.Headers.Clone()
 	}
 	return out
 }

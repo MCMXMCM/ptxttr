@@ -56,7 +56,6 @@ func publishTestGuestSlice(t *testing.T, st *store.Store, author, nip05 string, 
 
 func TestGuestFeedStatusETagAndDocumentGenerationHeaders(t *testing.T) {
 	srv, st := testServer(t)
-	srv.cfg.GuestSliceV2Enabled = true
 	author := strings.Repeat("a", 64)
 	note := publishTestGuestSlice(t, st, author, "nobody@example.invalid", 7)
 
@@ -93,8 +92,8 @@ func TestGuestFeedStatusETagAndDocumentGenerationHeaders(t *testing.T) {
 	if got := profileRec.Header().Get("Vary"); !strings.Contains(got, "Cookie") {
 		t.Fatalf("profile Vary = %q, want Cookie", got)
 	}
-	if !strings.Contains(profileRec.Body.String(), `data-guest-v2="1" data-guest-generation="7"`) {
-		t.Fatalf("profile does not use v2 document: %s", truncateForLog(profileRec.Body.String(), 800))
+	if !strings.Contains(profileRec.Body.String(), `data-guest-document="1" data-guest-generation="7"`) {
+		t.Fatalf("profile does not use guest document: %s", truncateForLog(profileRec.Body.String(), 800))
 	}
 	prefetchReq := httptest.NewRequest(http.MethodGet, "/u/"+author, nil)
 	prefetchReq.Header.Set("Sec-Purpose", "prefetch")
@@ -105,9 +104,8 @@ func TestGuestFeedStatusETagAndDocumentGenerationHeaders(t *testing.T) {
 	}
 }
 
-func TestGuestSliceV2KeepsSignedInDocumentsOnFullAppBundle(t *testing.T) {
+func TestGuestDocumentKeepsSignedInDocumentsOnFullAppBundle(t *testing.T) {
 	srv, st := testServer(t)
-	srv.cfg.GuestSliceV2Enabled = true
 	author := strings.Repeat("d", 64)
 	publishTestGuestSlice(t, st, author, "", 9)
 
@@ -119,7 +117,7 @@ func TestGuestSliceV2KeepsSignedInDocumentsOnFullAppBundle(t *testing.T) {
 		t.Fatalf("signed-in profile status = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if strings.Contains(body, `data-guest-v2="1"`) || strings.Contains(body, "/build/guest.js") {
+	if strings.Contains(body, `data-guest-document="1"`) || strings.Contains(body, "/build/guest.js") {
 		t.Fatalf("signed-in profile incorrectly used guest document: %s", truncateForLog(body, 800))
 	}
 	if !strings.Contains(body, "/build/entry.js") {
@@ -130,9 +128,8 @@ func TestGuestSliceV2KeepsSignedInDocumentsOnFullAppBundle(t *testing.T) {
 	}
 }
 
-func TestGuestSliceV2KeepsNonGuestRoutesOnFullAppBundle(t *testing.T) {
+func TestGuestDocumentKeepsNonGuestRoutesOnFullAppBundle(t *testing.T) {
 	srv, _ := testServer(t)
-	srv.cfg.GuestSliceV2Enabled = true
 
 	req := httptest.NewRequest(http.MethodGet, "/login", nil)
 	rec := httptest.NewRecorder()
@@ -141,7 +138,7 @@ func TestGuestSliceV2KeepsNonGuestRoutesOnFullAppBundle(t *testing.T) {
 		t.Fatalf("login status = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if strings.Contains(body, `data-guest-v2="1"`) || strings.Contains(body, "/build/guest.js") {
+	if strings.Contains(body, `data-guest-document="1"`) || strings.Contains(body, "/build/guest.js") {
 		t.Fatalf("login incorrectly used guest document: %s", truncateForLog(body, 800))
 	}
 	if !strings.Contains(body, "/build/entry.js") {
@@ -161,7 +158,6 @@ func TestGuestProfileDoesNotPerformNIP05NetworkLookup(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = originalTransport })
 
 	srv, st := testServer(t)
-	srv.cfg.GuestSliceV2Enabled = true
 	author := strings.Repeat("b", 64)
 	identifier := "guest@" + strings.TrimPrefix(upstream.URL, "https://")
 	publishTestGuestSlice(t, st, author, identifier, 3)
@@ -186,7 +182,6 @@ func TestGuestProfileDoesNotScheduleRelayWork(t *testing.T) {
 	defer relay.Close()
 
 	srv, st := testServer(t)
-	srv.cfg.GuestSliceV2Enabled = true
 	relayURL := "ws" + strings.TrimPrefix(relay.URL, "http")
 	srv.cfg.DefaultRelays = []string{relayURL}
 	srv.cfg.MetadataRelays = []string{relayURL}

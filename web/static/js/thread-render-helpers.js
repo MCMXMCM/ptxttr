@@ -51,10 +51,8 @@ export function createThreadComhead(profile, pubkey, noteHref, ageText, options 
 
 export function createThreadReplyLink(rootID) {
   const reply = createElement("div", { className: "hn-reply" });
-  const font = createElement("font", { className: "hn-reply-font" });
-  const underline = document.createElement("u");
-  underline.append(createLink(`/thread/${rootID}#note-${rootID}`, "reply", { dataset: { relayAware: "" } }));
-  font.append(underline);
+  const font = createElement("span", { className: "hn-reply-font" });
+  font.append(createLink(`/thread/${rootID}#note-${rootID}`, "reply", { dataset: { relayAware: "" } }));
   reply.append(font);
   return reply;
 }

@@ -3,7 +3,6 @@ package httpx
 import (
 	"context"
 	"sort"
-	"time"
 
 	"ptxt-nstr/internal/nostrx"
 	"ptxt-nstr/internal/store"
@@ -231,112 +230,6 @@ func trendingRankKeyLess(left, right trendingRankKey) bool {
 
 func (s *Server) rankedTrendingFeedPageFromCache(ctx context.Context, timeframe, cohortKey string, authors []string, after trendingRankKey, limit int) ([]nostrx.Event, bool, trendingRankKey, bool) {
 	return s.rankedTrendingFeedPageFromItems(ctx, s.trendingItems(ctx, timeframe, cohortKey, authors, true), after, limit)
-}
-
-const relayTrendingHotSearch = "sort:hot protocol:nostr"
-const relayTrendingSnapshotLimit = 120
-
-func relayTrendingFollowsCursor(event nostrx.Event, after trendingRankKey) bool {
-	if after.id == "" {
-		return true
-	}
-	afterCreatedAt := int64(after.score)
-	if event.CreatedAt < afterCreatedAt {
-		return true
-	}
-	if event.CreatedAt > afterCreatedAt {
-		return false
-	}
-	return event.ID < after.id
-}
-
-func relayTrendingSnapshotKey(sortMode string, relays []string) string {
-	return normalizeFeedSort(sortMode) + "|" + hashStringSlice(relays)
-}
-
-func relayTrendingFeedPageFromSnapshot(snapshot []nostrx.Event, after trendingRankKey, limit int) ([]nostrx.Event, bool, trendingRankKey, bool) {
-	if limit <= 0 || len(snapshot) == 0 {
-		return nil, false, after, false
-	}
-	start := 0
-	if after.id != "" {
-		found := false
-		for idx, event := range snapshot {
-			if event.ID == after.id {
-				start = idx + 1
-				found = true
-				break
-			}
-		}
-		if !found {
-			filtered := make([]nostrx.Event, 0, limit+1)
-			for _, event := range snapshot {
-				if !relayTrendingFollowsCursor(event, after) {
-					continue
-				}
-				filtered = append(filtered, event)
-				if len(filtered) >= limit+1 {
-					break
-				}
-			}
-			if len(filtered) == 0 {
-				return nil, false, after, false
-			}
-			filtered, hasMore := trimRankedOverfetch(filtered, limit)
-			last := filtered[len(filtered)-1]
-			return filtered, hasMore, trendingRankKey{score: int(last.CreatedAt), createdAt: last.CreatedAt, id: last.ID}, true
-		}
-	}
-	if start >= len(snapshot) {
-		return nil, false, after, false
-	}
-	end := min(start+limit+1, len(snapshot))
-	events := append([]nostrx.Event(nil), snapshot[start:end]...)
-	events, hasMore := trimRankedOverfetch(events, limit)
-	last := events[len(events)-1]
-	return events, hasMore, trendingRankKey{score: int(last.CreatedAt), createdAt: last.CreatedAt, id: last.ID}, true
-}
-
-func (s *Server) relayTrendingFeedPage(ctx context.Context, sortMode string, after trendingRankKey, limit int) ([]nostrx.Event, bool, trendingRankKey, bool) {
-	if s == nil || s.nostr == nil || limit <= 0 {
-		return nil, false, after, false
-	}
-	relays := s.trendingSearchRelays()
-	if len(relays) == 0 {
-		return nil, false, after, false
-	}
-	cacheKey := relayTrendingSnapshotKey(sortMode, relays)
-	if snapshot, hit := s.relayTrendingCache.get(cacheKey, time.Now()); hit {
-		return relayTrendingFeedPageFromSnapshot(snapshot.Events, after, limit)
-	}
-	query := nostrx.Query{
-		Kinds:  noteTimelineKinds,
-		Search: relayTrendingHotSearch,
-		Since:  feedSortSince(sortMode, time.Now()),
-		Limit:  relayTrendingSnapshotLimit,
-	}
-	fetched, err := s.nostr.FetchFirstFrom(ctx, relays, query)
-	if err != nil || len(fetched) == 0 {
-		return nil, false, after, false
-	}
-	if _, saveErr := s.store.SaveEvents(ctx, fetched); saveErr == nil {
-		s.invalidateResolvedAuthorsForEvents(fetched)
-	}
-	snapshotEvents := make([]nostrx.Event, 0, min(len(fetched), relayTrendingSnapshotLimit))
-	for _, event := range fetched {
-		if isReplyEvent(event) {
-			continue
-		}
-		snapshotEvents = append(snapshotEvents, event)
-		if len(snapshotEvents) >= relayTrendingSnapshotLimit {
-			break
-		}
-	}
-	if len(snapshotEvents) == 0 {
-		return nil, false, after, false
-	}
-	s.relayTrendingCache.put(cacheKey, relayTrendingSnapshot{Events: snapshotEvents}, time.Now())
-	return relayTrendingFeedPageFromSnapshot(snapshotEvents, after, limit)
 }
 
 func rankedFeedPaginationCursor(s *Server, ctx context.Context, events []nostrx.Event, timeframe, cohortKey string, authors []string, allowGlobalFallback bool, rankAfter trendingRankKey) (int64, string) {

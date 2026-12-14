@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,7 +27,7 @@ func (s *Server) userHeaderPageData(ctx context.Context, r *http.Request, pubkey
 	nip05Status := nostrx.NIP05VerificationResult("")
 	nip05Label := ""
 	if strings.TrimSpace(profile.NIP05) != "" {
-		if anonymousRequestFromHTTP(r) {
+		if s.runtimeCapabilities().HostedGuestAdmission && anonymousRequestFromHTTP(r) {
 			nip05Status = s.cachedNIP05Verification(ctx, profile.NIP05, pubkey)
 		} else {
 			nip05Status = s.verifyNIP05Cached(ctx, profile.NIP05, pubkey)
@@ -34,7 +35,7 @@ func (s *Server) userHeaderPageData(ctx context.Context, r *http.Request, pubkey
 		nip05Label = nip05StatusLabel(nip05Status)
 	}
 	return UserPageData{
-		BasePageData:     s.userBasePageData(r, "User", "feed", "feed-shell"),
+		BasePageData:     s.userBasePageData(r, "User", "profile", "feed-shell"),
 		Profile:          profile,
 		NIP05Status:      nip05Status,
 		NIP05StatusLabel: nip05Label,
@@ -45,7 +46,7 @@ func (s *Server) userPageData(ctx context.Context, r *http.Request, pubkey strin
 	cursor, _ := strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
 	cursorID := strings.TrimSpace(r.URL.Query().Get("cursor_id"))
 	relays := s.requestRelays(r)
-	guestStoreOnly := anonymousRequestFromHTTP(r)
+	guestStoreOnly := s.runtimeCapabilities().HostedGuestAdmission && anonymousRequestFromHTTP(r)
 	if guestStoreOnly {
 		// Anonymous profile documents are authoritative cache views. Never let a
 		// crawler-selected relay header turn a guest page into synchronous relay
@@ -144,31 +145,30 @@ func (s *Server) userPageData(ctx context.Context, r *http.Request, pubkey strin
 	}
 	counts, countsErr := s.profileTimelineCounts(ctx, pubkey, guestStoreOnly)
 	data := UserPageData{
-		BasePageData:            s.userBasePageData(r, "User", "feed", "feed-shell"),
-		Profile:                 profile,
-		NIP05Status:             nip05Status,
-		NIP05StatusLabel:        nip05Label,
-		ProfileTimelineTerminal: guestStoreOnly,
-		CachedPostCount:         counts.Posts,
-		CachedReplyCount:        counts.Replies,
-		CachedMediaCount:        counts.Media,
-		HasCachedCounts:         countsErr == nil,
-		FollowingList:           following,
-		FollowersList:           followers,
-		UserRelays:              userRelays,
-		Feed:                    feed,
-		Replies:                 replies,
-		Media:                   media,
-		ReferencedEvents:        referenced,
-		ReplyCounts:             s.replyCounts(ctx, combined),
-		ReactionTotals:          rt,
-		ReactionViewers:         rv,
-		Profiles:                s.profilesFor(ctx, append(combined, nostrx.Event{PubKey: pubkey})),
-		ContactProfiles:         contactProfiles,
-		Relays:                  relays,
-		Cursor:                  nextCursor,
-		CursorID:                nextID,
-		HasMore:                 hasMore,
+		BasePageData:     s.userBasePageData(r, "User", "profile", "feed-shell"),
+		Profile:          profile,
+		NIP05Status:      nip05Status,
+		NIP05StatusLabel: nip05Label,
+		CachedPostCount:  counts.Posts,
+		CachedReplyCount: counts.Replies,
+		CachedMediaCount: counts.Media,
+		HasCachedCounts:  countsErr == nil,
+		FollowingList:    following,
+		FollowersList:    followers,
+		UserRelays:       userRelays,
+		Feed:             feed,
+		Replies:          replies,
+		Media:            media,
+		ReferencedEvents: referenced,
+		ReplyCounts:      s.replyCounts(ctx, combined),
+		ReactionTotals:   rt,
+		ReactionViewers:  rv,
+		Profiles:         s.profilesFor(ctx, append(combined, nostrx.Event{PubKey: pubkey})),
+		ContactProfiles:  contactProfiles,
+		Relays:           relays,
+		Cursor:           nextCursor,
+		CursorID:         nextID,
+		HasMore:          hasMore,
 	}
 	if data.Profile.PubKey == "" {
 		data.Profile.PubKey = pubkey
@@ -193,31 +193,75 @@ func (s *Server) profileTimelineCounts(ctx context.Context, pubkey string, guest
 	return counts, err
 }
 
-func (s *Server) profileTimelinePage(ctx context.Context, pubkey string, fragment string, cursor int64, cursorID string, limit int, relays []string, storeOnly bool) ([]nostrx.Event, bool) {
-	if !storeOnly && (fragment == "" || fragment == "posts") {
-		events, hasMore := s.fetchAuthorsPage(ctx, "", []string{pubkey}, cursor, cursorID, limit*4, relays, "profile", pubkey, nil, false)
-		posts := make([]nostrx.Event, 0, limit+1)
-		for _, event := range events {
-			if !isProfilePostEvent(event) {
-				continue
-			}
-			posts = append(posts, event)
-			if len(posts) > limit {
-				return posts[:limit], true
-			}
-		}
-		return posts, hasMore
+func (s *Server) profilePostsPage(ctx context.Context, pubkey string, cursor int64, cursorID string, limit int, relays []string, storeOnly bool) ([]nostrx.Event, bool) {
+	posts, err := s.store.ProfilePosts(ctx, pubkey, cursor, cursorID, limit+1)
+	if err != nil {
+		slog.Warn("profile posts cache read failed", "author", short(pubkey), "err", err)
+		return nil, false
 	}
-	if fragment != "replies" && fragment != "media" {
-		if fragment != "" && fragment != "posts" {
-			return s.profileTimelinePage(ctx, pubkey, "posts", cursor, cursorID, limit, relays, storeOnly)
+	canFetch := !storeOnly && s.allowLegacyRelayBackend()
+	if canFetch {
+		key := feedRefreshKey(pubkey, cursor, cursorID)
+		ttl := feedTTL
+		if cursor == 0 {
+			key = pubkey + "|head"
+			ttl = profileHeadRefreshTTL
 		}
+		if len(posts) == 0 {
+			// The initial HTML must include the result of a cold read. Returning
+			// a loader here leaves no outstanding browser request to replace it.
+			s.fetchMissingProfilePosts(ctx, pubkey, cursor, relays, key, ttl)
+			posts, err = s.store.ProfilePosts(ctx, pubkey, cursor, cursorID, limit+1)
+			if err != nil {
+				slog.Warn("profile posts cache read failed after refresh", "author", short(pubkey), "err", err)
+				return nil, false
+			}
+		} else if s.store.ShouldRefresh(ctx, "profile", key, ttl) {
+			s.refreshRecentAsync("", []string{pubkey}, cursor, loggedInFetchWindow, relays, "profile", key)
+		}
+	}
+	if len(posts) > limit {
+		return posts[:limit], true
+	}
+	// Signed-in pagination can fetch older posts beyond the local cache.
+	return posts, canFetch && len(posts) > 0
+}
+
+func (s *Server) fetchMissingProfilePosts(ctx context.Context, pubkey string, cursor int64, relays []string, key string, ttl time.Duration) {
+	refreshKey := "profile:" + key
+	done, leader := s.claimRefresh(refreshKey)
+	if !leader {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		case <-s.ctx.Done():
+		}
+		return
+	}
+	defer s.endRefresh(refreshKey)
+	if !s.store.ShouldRefresh(ctx, "profile", key, ttl) {
+		return
+	}
+	for _, group := range s.groupAuthorsForOutbox(ctx, "", []string{pubkey}, relays) {
+		s.refreshCached(ctx, "profile", key, ttl, group.relays, nostrx.Query{
+			Authors: group.authors, Kinds: []int{nostrx.KindTextNote}, Until: cursor, Limit: loggedInFetchWindow,
+		})
+	}
+}
+
+func (s *Server) profileTimelinePage(ctx context.Context, pubkey string, fragment string, cursor int64, cursorID string, limit int, relays []string, storeOnly bool) ([]nostrx.Event, bool) {
+	switch fragment {
+	case "replies", "media":
+	case "stats", "following", "followers", "identifiers", "relays":
+		return nil, false
+	default:
+		return s.profilePostsPage(ctx, pubkey, cursor, cursorID, limit, relays, storeOnly)
 	}
 	pageLimit := limit + 1
 	events := make([]nostrx.Event, 0, pageLimit)
 	scanCursor := cursor
 	scanCursorID := cursorID
-	sourceExhausted := false
+	exhausted := false
 	for scanned := 0; scanned < profileTimelineCacheScanLimit && len(events) < pageLimit; {
 		need := pageLimit - len(events)
 		fetchN := need * 4
@@ -233,7 +277,7 @@ func (s *Server) profileTimelinePage(ctx context.Context, pubkey string, fragmen
 		}
 		batch, _ := s.store.RecentSummariesByAuthorsCursor(ctx, []string{pubkey}, noteTimelineKinds, scanCursor, scanCursorID, fetchN)
 		if len(batch) == 0 {
-			sourceExhausted = true
+			exhausted = true
 			break
 		}
 		scanned += len(batch)
@@ -241,10 +285,6 @@ func (s *Server) profileTimelinePage(ctx context.Context, pubkey string, fragmen
 		batch = s.hydrateTimelineEvents(ctx, batch)
 		for _, event := range batch {
 			switch fragment {
-			case "", "posts":
-				if isProfilePostEvent(event) {
-					events = append(events, event)
-				}
 			case "replies":
 				if isReplyEvent(event) {
 					events = append(events, event)
@@ -259,20 +299,20 @@ func (s *Server) profileTimelinePage(ctx context.Context, pubkey string, fragmen
 			}
 		}
 		if tail.CreatedAt == scanCursor && tail.ID == scanCursorID {
-			sourceExhausted = true
+			exhausted = true
 			break
 		}
 		scanCursor = tail.CreatedAt
 		scanCursorID = tail.ID
 		if len(batch) < fetchN {
-			sourceExhausted = true
+			exhausted = true
 			break
 		}
 	}
 	if len(events) > limit {
 		return events[:limit], true
 	}
-	return events, len(events) > 0 && !sourceExhausted
+	return events, !exhausted && len(events) > 0
 }
 
 func isProfilePostEvent(event nostrx.Event) bool {

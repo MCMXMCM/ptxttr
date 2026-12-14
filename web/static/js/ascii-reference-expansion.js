@@ -1,5 +1,4 @@
 const MAX_STABLE_EXPANSIONS = 512;
-const expandedByElement = new WeakMap();
 const expandedByNoteKey = new Set();
 
 function stableNoteKey(container, referenceKey) {
@@ -10,19 +9,18 @@ function stableNoteKey(container, referenceKey) {
 
 export function isReferenceExpanded(container, referenceKey) {
   if (!container || !referenceKey) return false;
-  if (expandedByElement.get(container)?.has(referenceKey)) return true;
+  if (container.dataset?.expandedReferences?.split(" ").includes(referenceKey)) return true;
   const stableKey = stableNoteKey(container, referenceKey);
   return stableKey ? expandedByNoteKey.has(stableKey) : false;
 }
 
 export function markReferenceExpanded(container, referenceKey) {
   if (!container || !referenceKey) return;
-  let elementKeys = expandedByElement.get(container);
-  if (!elementKeys) {
-    elementKeys = new Set();
-    expandedByElement.set(container, elementKeys);
+  if (container.dataset) {
+    const keys = new Set((container.dataset.expandedReferences || "").split(" ").filter(Boolean));
+    keys.add(referenceKey);
+    container.dataset.expandedReferences = [...keys].join(" ");
   }
-  elementKeys.add(referenceKey);
 
   const stableKey = stableNoteKey(container, referenceKey);
   if (!stableKey || expandedByNoteKey.has(stableKey)) return;

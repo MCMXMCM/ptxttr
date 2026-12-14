@@ -10,8 +10,8 @@ import {
   STORE_THREAD_BUNDLES,
   STORE_METADATA,
   STORE_FRESHNESS,
-  STORE_AVATARS,
 } from "./client-store.js";
+const LEGACY_STORE_AVATARS = "avatars";
 import { appFeatures } from "./app/bootstrap.js";
 import {
   hideInlineRetroLoader,
@@ -130,7 +130,7 @@ async function clearBrowserCache(scope, onProgress = () => {}) {
       STORE_THREAD_BUNDLES,
       STORE_METADATA,
       STORE_FRESHNESS,
-      STORE_AVATARS,
+      LEGACY_STORE_AVATARS,
     ]);
     onProgress({ percent: 58, message: "WebView cache cleared." });
     return;
@@ -142,7 +142,7 @@ async function clearBrowserCache(scope, onProgress = () => {}) {
       : USER_DATA_KINDS;
   await deleteBrowserEvents(kinds, onProgress);
   const extra = scope === "metadata"
-    ? [STORE_PROFILES, STORE_AVATARS]
+    ? [STORE_PROFILES, LEGACY_STORE_AVATARS]
     : scope === "user_data"
       ? [STORE_METADATA]
       : [];

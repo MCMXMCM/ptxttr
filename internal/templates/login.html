@@ -1,5 +1,4 @@
 {{define "login"}}
-{{template "document_start" .}}
 <div>
   <section class="feed-column shell-main-top" data-shell-main>
     <section class="page-heading">
@@ -32,7 +31,7 @@
             <h2>Npub Login (read-only)</h2>
             <p class="muted">Browse notes as any account using a public key. This does not enable signing or posting.</p>
             <form data-login-readonly class="login-tab-stacked-form">
-              <input name="pubkey" data-pubkey-input placeholder="npub or hex public key" required>
+              <input name="pubkey" aria-label="Public key" data-pubkey-input placeholder="npub or hex public key" required>
               <div class="login-tab-panel-actions">
                 <button type="submit">Use public key</button>
               </div>
@@ -55,7 +54,7 @@
             <h2>Nsec Login</h2>
             <p class="muted">{{if .DesktopMode}}Your private key is stored locally on this device so the account persists across restarts and can be switched locally.{{else}}Your private key is handled in browser JavaScript and stored in this browser so the account can persist across restarts and be switched locally.{{end}}</p>
             <form data-login-yolo class="login-tab-stacked-form">
-              <input name="secret" placeholder="nsec or hex private key" autocomplete="off">
+              <input type="password" name="secret" aria-label="Private key" placeholder="nsec or hex private key" autocomplete="off">
               <div class="login-tab-panel-actions">
                 <button type="submit">Use login key</button>
               </div>
@@ -114,9 +113,5 @@
       <div class="ascii-border">{{asciiBorder}}</div>
     </section>
   </section>
-  {{template "login_right_rail" .}}
 </div>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/layout.js"}}"></script>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/login.js"}}"></script>
-{{template "document_end" .}}
 {{end}}

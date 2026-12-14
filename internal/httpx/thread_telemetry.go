@@ -60,15 +60,18 @@ func (h *threadTelemetryHub) subscribe(id string) (<-chan threadTelemetryEvent, 
 	}
 	ch := make(chan threadTelemetryEvent, 16)
 	h.mu.Lock()
+	replay := append([]threadTelemetryEvent(nil), h.recent[id]...)
+	for _, event := range replay {
+		select {
+		case ch <- event:
+		default:
+		}
+	}
 	if h.subscribers[id] == nil {
 		h.subscribers[id] = make(map[chan threadTelemetryEvent]struct{})
 	}
 	h.subscribers[id][ch] = struct{}{}
-	replay := append([]threadTelemetryEvent(nil), h.recent[id]...)
 	h.mu.Unlock()
-	for _, event := range replay {
-		ch <- event
-	}
 	unsubscribe := func() {
 		h.mu.Lock()
 		if subs := h.subscribers[id]; subs != nil {
@@ -192,9 +195,13 @@ func (s *Server) handleThreadTelemetry(w http.ResponseWriter, r *http.Request) {
 
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
+	maxLifetime := time.NewTimer(90 * time.Second)
+	defer maxLifetime.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-maxLifetime.C:
 			return
 		case <-heartbeat.C:
 			_, _ = w.Write([]byte(": keep-alive\n\n"))

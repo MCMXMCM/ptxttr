@@ -10,17 +10,19 @@ const root = path.resolve(import.meta.dirname, "..", "..");
 const origin = "http://127.0.0.1:24787";
 
 async function launch(userData, extraEnv = {}) {
+  const env = {
+    ...process.env,
+    PTXT_ELECTRON_USER_DATA: userData,
+    PTXT_ELECTRON_LOG_DIR: path.join(userData, "logs"),
+    PTXT_DESKTOP_SERVER_BINARY: path.join(root, ".tmp", "desktop", "bin", "ptxt-nstr-server"),
+    PTXT_REQUEST_TIMEOUT_MS: "1000",
+    ...extraEnv,
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
   return electron.launch({
     args: [root],
 	executablePath: path.join(root, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron"),
-    env: {
-      ...process.env,
-      PTXT_ELECTRON_USER_DATA: userData,
-      PTXT_ELECTRON_LOG_DIR: path.join(userData, "logs"),
-      PTXT_DESKTOP_SERVER_BINARY: path.join(root, ".tmp", "desktop", "bin", "ptxt-nstr-server"),
-      PTXT_REQUEST_TIMEOUT_MS: "1000",
-      ...extraEnv,
-    },
+    env,
   });
 }
 

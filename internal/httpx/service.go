@@ -49,7 +49,6 @@ const (
 	feedSortTrend7d                = "trend7d"
 	scanFeedChunkSize              = 256
 	feedMuteTopUpMaxRounds         = 4
-	trendingScanLimit              = 4800
 	defaultLoggedOutWOTDepth       = 1
 	defaultLoggedOutThreadWOTDepth = 3
 	defaultLoggedOutWOTSeedNPub    = "npub1dergggklka99wwrs92yz8wdjs952h2ux2ha2ed598ngwu9w7a6fsh9xzpc"
@@ -60,18 +59,6 @@ const (
 )
 
 var noteTimelineKinds = []int{nostrx.KindTextNote, nostrx.KindRepost}
-
-// allBootstrapSeedPubkeys returns sorted hex pubkeys for every named logged-out seed.
-func allBootstrapSeedPubkeys() []string {
-	keys := make([]string, 0, len(loggedOutWOTSeedNamesByPubkey))
-	for pk := range loggedOutWOTSeedNamesByPubkey {
-		if pk != "" {
-			keys = append(keys, pk)
-		}
-	}
-	sort.Strings(keys)
-	return keys
-}
 
 var loggedOutWOTSeedNamesByPubkey = func() map[string]string {
 	decoded, err := nostrx.DecodeIdentifier(defaultLoggedOutWOTSeedNPub)
@@ -367,10 +354,9 @@ func (s *Server) asciiWidthForUserRequestWithQuery(r *http.Request) int {
 }
 
 func (s *Server) basePageData(r *http.Request, title, active, pageClass string) BasePageData {
-	guestSliceV2 := s.cfg.GuestSliceV2Enabled && r != nil &&
-		anonymousRequestFromHTTP(r) && guestDocumentPath(r.URL.Path)
+	guestDocument := !s.runtimeCapabilities().DesktopShell && isGuestDocument(r)
 	guestGeneration := int64(0)
-	if guestSliceV2 {
+	if guestDocument {
 		guestGeneration = s.currentGuestGeneration(r.Context())
 	}
 	return BasePageData{
@@ -386,7 +372,7 @@ func (s *Server) basePageData(r *http.Request, title, active, pageClass string) 
 		AssetBasePath:      staticfs.VersionedBasePath(),
 		ViewerPubKey:       normalizedViewerPubkey(viewerFromRequest(r)),
 		GuestGeneration:    guestGeneration,
-		GuestSliceV2:       guestSliceV2,
+		GuestDocument:      guestDocument,
 		DesktopMode:        s.runtimeCapabilities().DesktopShell,
 	}
 }
@@ -394,28 +380,9 @@ func (s *Server) basePageData(r *http.Request, title, active, pageClass string) 
 // userBasePageData applies the narrower desktop width used by user-profile
 // pages while keeping the other base-page fields aligned with basePageData.
 func (s *Server) userBasePageData(r *http.Request, title, active, pageClass string) BasePageData {
-	guestSliceV2 := s.cfg.GuestSliceV2Enabled && r != nil &&
-		anonymousRequestFromHTTP(r) && guestDocumentPath(r.URL.Path)
-	guestGeneration := int64(0)
-	if guestSliceV2 {
-		guestGeneration = s.currentGuestGeneration(r.Context())
-	}
-	return BasePageData{
-		Title:              title,
-		Active:             active,
-		PageClass:          pageClass,
-		AsciiWidth:         s.asciiWidthForUserRequestWithQuery(r),
-		SearchQuery:        searchQueryFromRequest(r),
-		SearchMode:         searchModeFromRequest(r),
-		SearchModeNotesURL: searchModeRouteURL(r, searchModeNotes),
-		SearchModeUsersURL: searchModeRouteURL(r, searchModeUsers),
-		AssetVersion:       staticfs.ReleaseVersion(),
-		AssetBasePath:      staticfs.VersionedBasePath(),
-		ViewerPubKey:       normalizedViewerPubkey(viewerFromRequest(r)),
-		GuestGeneration:    guestGeneration,
-		GuestSliceV2:       guestSliceV2,
-		DesktopMode:        s.runtimeCapabilities().DesktopShell,
-	}
+	data := s.basePageData(r, title, active, pageClass)
+	data.AsciiWidth = s.asciiWidthForUserRequestWithQuery(r)
+	return data
 }
 
 func searchQueryFromRequest(r *http.Request) string {
@@ -468,11 +435,13 @@ func (s *Server) feedPageDataExResolved(ctx context.Context, req feedRequest, in
 	defer s.observe("feed.page_data", time.Now())
 	sortMode := normalizeFeedSort(req.SortMode)
 	timeframe := normalizeTrendingTimeframe(req.Timeframe)
-	// Logged-out WoT ranked feeds may read cohort cache only on the request path,
-	// falling back to global trending_cache when the cohort row is cold.
-	cacheOnlyFeedRanking := resolved.loggedOut && resolved.wotEnabled
-	// Anonymous right-rail: never sync-recompute trending on the request path.
-	cacheOnlyTrending := resolved.loggedOut && resolved.wotEnabled
+	// Logged-out hosted WoT ranked feeds and right-rail trending stay cache-only
+	// on the request path so anonymous traffic cannot trigger recompute storms.
+	// Desktop runs locally for one user with no background trending sweeper, so
+	// it can compute local trending on demand even while logged out.
+	hostedGuestOnly := s.runtimeCapabilities().HostedGuestAdmission && resolved.loggedOut && resolved.wotEnabled
+	cacheOnlyFeedRanking := hostedGuestOnly
+	cacheOnlyTrending := hostedGuestOnly
 	guestCacheKey := ""
 	if key, ok := s.guestFeedCacheKey(req, resolved, sortMode, timeframe, includeTrending); ok && !opts.guestCacheReadDisabled {
 		guestCacheKey = key
@@ -659,7 +628,9 @@ func (s *Server) feedPageDataExResolved(ctx context.Context, req feedRequest, in
 	if guestCacheKey != "" && !skipEmptyDefaultSeedCache && !opts.guestCacheWriteDisabled {
 		s.guestFeedCache.put(guestCacheKey, data, time.Now())
 	}
-	s.maybePersistFeedSnapshots(ctx, req, resolved, &data)
+	if !resolved.loggedOut && resolved.userPubkey != "" {
+		s.persistViewerFeedSnapshot(ctx, req, resolved.userPubkey, &data)
+	}
 	return data
 }
 
@@ -668,9 +639,6 @@ func (s *Server) feedItemsData(ctx context.Context, req feedRequest) FeedPageDat
 		if _, err := nostrx.DecodeIdentifier(req.Pubkey); err == nil {
 			if data, ok := s.tryLoadFeedPageFromDurableSnapshots(ctx, req, false); ok {
 				s.scheduleFeedSnapshotPersonalizedRebuild(req)
-				if s.shouldDeferGuestLoggedOutFeedFirstPage(req) {
-					s.hydrateFeedStats(ctx, &data, data.UserPubKey)
-				}
 				return data
 			}
 		}
@@ -686,7 +654,6 @@ func (s *Server) feedItemsData(ctx context.Context, req feedRequest) FeedPageDat
 					s.metrics.Add("feed.snapshot_hit", 1)
 					data.FeedSort = sm
 					s.hydrateFeedStats(ctx, &data, data.UserPubKey)
-					s.scheduleGuestFeedFragmentWarm(req)
 					return data
 				}
 				s.metrics.Add("feed.guest_ranked_fragment_snapshot_miss", 1)
@@ -694,17 +661,14 @@ func (s *Server) feedItemsData(ctx context.Context, req feedRequest) FeedPageDat
 				s.mergeGuestCanonicalSnapshotIntoShell(ctx, &data, req)
 				if len(data.Feed) > 0 {
 					s.metrics.Add("feed.guest_recent_fragment_snapshot_hit", 1)
-					s.scheduleGuestFeedFragmentWarm(req)
 					return data
 				}
 				if s.mergePersistedDefaultSeedGuestFeedIntoShell(ctx, &data, req) && len(data.Feed) > 0 {
 					s.metrics.Add("feed.guest_recent_fragment_snapshot_hit", 1)
-					s.scheduleGuestFeedFragmentWarm(req)
 					return data
 				}
 				s.metrics.Add("feed.guest_recent_fragment_snapshot_miss", 1)
 			}
-			s.scheduleGuestFeedFragmentWarm(req)
 		}
 	}
 	o := feedPageDataOptions{}
@@ -712,11 +676,8 @@ func (s *Server) feedItemsData(ctx context.Context, req feedRequest) FeedPageDat
 		o.lightStatsOnly = true
 	}
 	data := s.feedPageDataEx(ctx, req, false, o)
-	if len(data.Feed) > 0 && s.isCanonicalDefaultLoggedOutGuestFeedRequest(req) {
-		_ = s.persistDefaultSeedGuestFeedSnapshot(ctx, req, &data)
-	}
-	if len(data.Feed) == 0 && s.mergePersistedDefaultSeedGuestFeedIntoShell(ctx, &data, req) {
-		s.scheduleGuestFeedFragmentWarm(req)
+	if len(data.Feed) == 0 {
+		s.mergePersistedDefaultSeedGuestFeedIntoShell(ctx, &data, req)
 	}
 	return data
 }
@@ -752,90 +713,6 @@ func (s *Server) feedHeadingData(req feedRequest) FeedPageData {
 		LoggedOutWOTSeedDisplayName: loggedOutWOTSeedDisplayName(req.SeedPubkey),
 		WebOfTrustDepth:             req.WoT.Depth,
 	}
-}
-
-func (s *Server) feedDataNewer(ctx context.Context, req feedRequest) FeedPageData {
-	defer s.observe("feed.data_newer", time.Now())
-	sortMode := normalizeFeedSort(req.SortMode)
-	if sortMode != feedSortRecent {
-		return FeedPageData{FeedSort: sortMode}
-	}
-	resolved := s.resolveRequestAuthors(ctx, req.Pubkey, req.SeedPubkey, req.Relays, req.WoT)
-	var events []nostrx.Event
-	if resolved.loggedOut && !resolved.wotEnabled {
-		events, _ = s.store.NewerSummariesByKinds(ctx, noteTimelineKinds, req.Cursor, req.CursorID, req.Limit)
-	} else if resolved.wotEnabled {
-		membership := newAuthorMembership(resolved.allAuthors)
-		events = s.scanNewerFeedEvents(ctx, membership, req.Cursor, req.CursorID, req.Limit)
-		if len(events) == 0 {
-			queryAuthors := resolved.feedQueryAuthors()
-			if len(queryAuthors) > 0 {
-				events, _ = s.store.NewerSummariesByAuthorsCursor(ctx, queryAuthors, noteTimelineKinds, req.Cursor, req.CursorID, req.Limit)
-			}
-		}
-	} else {
-		events, _ = s.store.NewerSummariesByAuthorsCursor(ctx, resolved.authors, noteTimelineKinds, req.Cursor, req.CursorID, req.Limit)
-	}
-	if v := resolved.viewerForMuteFilter(); v != "" {
-		events = s.filterFeedEventsByViewerMutes(ctx, v, events)
-	}
-	if len(events) > req.Limit {
-		events = events[:req.Limit]
-	}
-	events = s.hydrateTimelineEvents(ctx, events)
-	s.warmFeedEntities(events, req.Relays)
-	referenced, combined := s.referencedHydration(ctx, events, req.Relays)
-	rt, rv := s.reactionMapsForEvents(ctx, combined, resolved.userPubkey)
-	return FeedPageData{
-		FeedSort:          sortMode,
-		Feed:              events,
-		ReferencedEvents:  referenced,
-		ReplyCounts:       s.replyCounts(ctx, combined),
-		ReactionTotals:    rt,
-		ReactionViewers:   rv,
-		Profiles:          s.profilesFor(ctx, combined),
-		UserPubKey:        resolved.userPubkey,
-		UserNPub:          nostrx.EncodeNPub(resolved.userPubkey),
-		DefaultFeed:       resolved.loggedOut,
-		Relays:            req.Relays,
-		WebOfTrustEnabled: resolved.wotEnabled,
-		WebOfTrustDepth:   req.WoT.Depth,
-	}
-}
-
-// feedNewerCount returns just the number of newer notes available, without
-// hydrating profiles/reply counts or rendering anything. This keeps the
-// 30-second background poll cheap for clients that only need the count.
-// Cursor/CursorID on the request are reused as the "since" cursor.
-func (s *Server) feedNewerCount(ctx context.Context, req feedRequest) int {
-	defer s.observe("feed.newer_count", time.Now())
-	sortMode := normalizeFeedSort(req.SortMode)
-	if sortMode != feedSortRecent {
-		return 0
-	}
-	resolved := s.resolveRequestAuthors(ctx, req.Pubkey, req.SeedPubkey, req.Relays, req.WoT)
-	var events []nostrx.Event
-	if resolved.loggedOut && !resolved.wotEnabled {
-		events, _ = s.store.NewerSummariesByKinds(ctx, noteTimelineKinds, req.Cursor, req.CursorID, req.Limit)
-	} else if resolved.wotEnabled {
-		membership := newAuthorMembership(resolved.allAuthors)
-		events = s.scanNewerFeedEvents(ctx, membership, req.Cursor, req.CursorID, req.Limit)
-		if len(events) == 0 {
-			queryAuthors := resolved.feedQueryAuthors()
-			if len(queryAuthors) > 0 {
-				events, _ = s.store.NewerSummariesByAuthorsCursor(ctx, queryAuthors, noteTimelineKinds, req.Cursor, req.CursorID, req.Limit)
-			}
-		}
-	} else {
-		events, _ = s.store.NewerSummariesByAuthorsCursor(ctx, resolved.authors, noteTimelineKinds, req.Cursor, req.CursorID, req.Limit)
-	}
-	if v := resolved.viewerForMuteFilter(); v != "" {
-		events = s.filterFeedEventsByViewerMutes(ctx, v, events)
-	}
-	if len(events) > req.Limit {
-		events = events[:req.Limit]
-	}
-	return len(events)
 }
 
 func (s *Server) fetchRankedFeedPage(ctx context.Context, authors []string, after trendingRankKey, limit int, sortMode string, cacheOnly bool, allowGlobalFallback bool) ([]nostrx.Event, bool, trendingRankKey, bool) {
@@ -882,20 +759,6 @@ func (s *Server) fetchRankedFeedPage(ctx context.Context, authors []string, afte
 		return events, hasMore, nextAfter, false
 	}
 	return nil, false, after, false
-}
-
-func (s *Server) fetchRankedSummariesPage(ctx context.Context, sortMode string, authors []string, allowGlobalAuthors bool, after trendingRankKey, limit int) ([]nostrx.Event, bool, trendingRankKey, bool) {
-	queryAuthors := authors
-	if allowGlobalAuthors {
-		queryAuthors = nil
-	}
-	since := feedSortSince(sortMode, time.Now())
-	events, _ := s.store.TrendingSummariesByKindsAfter(ctx, noteTimelineKinds, since, queryAuthors, after.score, after.createdAt, after.id, limit+1)
-	if len(events) == 0 {
-		return nil, false, after, false
-	}
-	events, hasMore := trimRankedOverfetch(events, limit)
-	return events, hasMore, s.trendingRankKeyForEvent(ctx, events[len(events)-1]), true
 }
 
 func (s *Server) fetchRankedRecentFallbackPage(ctx context.Context, timeframe string, authors []string, allowGlobalAuthors bool, after trendingRankKey, limit int) ([]nostrx.Event, bool, trendingRankKey, bool) {
@@ -990,13 +853,17 @@ func (s *Server) refreshFeedForTrendingAsync(resolved requestAuthors, window int
 	if !s.beginRefresh(scopedKey) {
 		return
 	}
-	s.runBackgroundUserAsync(func() {
+	if !s.runBackgroundUserAsync(func() {
 		defer s.endRefresh(scopedKey)
 		timeout := requestTimeout(s.cfg.RequestTimeout)
 		if timeout <= 0 {
 			timeout = 20 * time.Second
 		}
-		refreshCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		parentCtx := s.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		refreshCtx, cancel := context.WithTimeout(parentCtx, timeout)
 		defer cancel()
 		if s.refreshFeedForTrending(refreshCtx, resolved, window, relays) {
 			s.store.MarkRefreshed(refreshCtx, "feed", refreshKey)
@@ -1006,7 +873,9 @@ func (s *Server) refreshFeedForTrendingAsync(resolved requestAuthors, window int
 		if _, err := s.computeAndStoreCohortTrending(refreshCtx, timeframe, cohortKey, cohortAuthors, time.Now()); err != nil {
 			s.metrics.Add("trending.cohort_refresh_error", 1)
 		}
-	})
+	}) {
+		s.endRefresh(scopedKey)
+	}
 }
 
 func (s *Server) resolvedAuthorLimit(wot webOfTrustOptions) int {
@@ -1083,7 +952,7 @@ func (s *Server) resolveAuthorsForSeed(ctx context.Context, seedPubkey string, r
 	if seedPubkey == "" {
 		return nil, "", false
 	}
-	if s != nil && s.cfg.GuestSliceV2Enabled && isDefaultLoggedOutSeed(seedPubkey) && s.store != nil {
+	if s != nil && isDefaultLoggedOutSeed(seedPubkey) && s.store != nil {
 		if view := s.currentGuestSliceView(ctx); view != nil && len(view.state.Cohort) > 0 {
 			return append([]string(nil), view.state.Cohort...), view.state.SeedPubKey, true
 		}
@@ -1307,46 +1176,6 @@ func (s *Server) scanRecentFeedEventsNewerThan(ctx context.Context, membership a
 	return matched, exhausted
 }
 
-func (s *Server) scanNewerFeedEvents(ctx context.Context, membership authorMembership, since int64, sinceID string, limit int) []nostrx.Event {
-	target := limit
-	if target < 1 {
-		target = 1
-	}
-	chunkSize := max(scanFeedChunkSize, target*4)
-	scanBudget := s.scanFeedBudget()
-	cursor := since
-	cursorID := sinceID
-	scanned := 0
-	matched := make([]nostrx.Event, 0, target)
-	for scanned < scanBudget && len(matched) < target {
-		batchLimit := min(chunkSize, scanBudget-scanned)
-		batchLimit = min(batchLimit, nostrx.MaxRelayQueryLimit)
-		if batchLimit <= 0 {
-			break
-		}
-		batch, err := s.store.NewerSummariesByKinds(ctx, noteTimelineKinds, cursor, cursorID, batchLimit)
-		if err != nil || len(batch) == 0 {
-			break
-		}
-		for _, event := range batch {
-			if membership.Contains(event.PubKey) {
-				matched = append(matched, event)
-				if len(matched) >= target {
-					break
-				}
-			}
-		}
-		scanned += len(batch)
-		last := batch[len(batch)-1]
-		cursor = last.CreatedAt
-		cursorID = last.ID
-		if len(batch) < batchLimit {
-			break
-		}
-	}
-	return matched
-}
-
 // fetchWoTFeedPage serves recent WoT notes via indexed author queries first,
 // falling back to a global timeline scan only when the store has no matches.
 func (s *Server) fetchWoTFeedPage(ctx context.Context, viewer string, queryAuthors []string, membership authorMembership, cursor int64, cursorID string, limit int, relays []string, scope, cacheKey string) ([]nostrx.Event, bool) {
@@ -1545,17 +1374,6 @@ func (s *Server) fetchAuthorsPage(ctx context.Context, viewer string, authors []
 	allowRefresh := s.allowLegacyRelayBackend()
 	pageLimit := limit + 1
 	pageKey := feedRefreshKey(cacheKey, cursor, cursorID)
-	if allowRefresh && scope == "profile" && cursor <= 0 && cursorID == "" {
-		headKey := cacheKey + "|head"
-		if s.store.ShouldRefresh(ctx, scope, headKey, profileHeadRefreshTTL) {
-			fetchLimit := recentAuthorsFetchLimit(pageLimit)
-			if strings.TrimSpace(viewer) == "" {
-				s.refreshRecentAsync(viewer, authors, 0, fetchLimit, relays, scope, headKey)
-			} else if s.refreshRecent(ctx, viewer, authors, 0, fetchLimit, relays, s.feedSince()) >= 0 {
-				s.store.MarkRefreshed(ctx, scope, headKey)
-			}
-		}
-	}
 	if !mutesLoaded {
 		var ok bool
 		muted, ok = s.feedMuteSet(ctx, viewer)
@@ -1671,19 +1489,25 @@ func (s *Server) refreshDefaultFeedAsync(cursor int64, limit int, relays []strin
 	if !s.beginRefresh(pageKey) {
 		return
 	}
-	s.runBackgroundUserAsync(func() {
+	if !s.runBackgroundUserAsync(func() {
 		defer s.endRefresh(pageKey)
 		timeout := requestTimeout(s.cfg.RequestTimeout)
 		if timeout <= 0 {
 			timeout = 20 * time.Second
 		}
-		refreshCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		parentCtx := s.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		refreshCtx, cancel := context.WithTimeout(parentCtx, timeout)
 		defer cancel()
 		refreshed := s.refreshDefaultFeed(refreshCtx, cursor, limit, relays)
 		if refreshed >= 0 {
 			s.store.MarkRefreshed(refreshCtx, "feed", pageKey)
 		}
-	})
+	}) {
+		s.endRefresh(pageKey)
+	}
 }
 
 func (s *Server) refreshRecentAsync(viewer string, authors []string, before int64, limit int, relays []string, scope, pageKey string) {
@@ -1697,33 +1521,46 @@ func (s *Server) refreshRecentAsync(viewer string, authors []string, before int6
 	if !s.beginRefresh(refreshKey) {
 		return
 	}
-	s.runBackgroundUserAsync(func() {
+	if !s.runBackgroundUserAsync(func() {
 		defer s.endRefresh(refreshKey)
 		timeout := requestTimeout(s.cfg.RequestTimeout)
 		if timeout <= 0 {
 			timeout = 20 * time.Second
 		}
-		refreshCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		parentCtx := s.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		refreshCtx, cancel := context.WithTimeout(parentCtx, timeout)
 		defer cancel()
 		if fetched := s.refreshRecent(refreshCtx, viewer, authors, before, limit, relays, 0); fetched >= 0 {
 			s.store.MarkRefreshed(refreshCtx, scope, pageKey)
 		}
-	})
+	}) {
+		s.endRefresh(refreshKey)
+	}
 }
 
 func (s *Server) beginRefresh(key string) bool {
+	_, leader := s.claimRefresh(key)
+	return leader
+}
+
+func (s *Server) claimRefresh(key string) (<-chan struct{}, bool) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
-	if s.inFlight[key] {
-		return false
+	if done := s.inFlight[key]; done != nil {
+		return done, false
 	}
-	s.inFlight[key] = true
-	return true
+	done := make(chan struct{})
+	s.inFlight[key] = done
+	return done, true
 }
 
 func (s *Server) endRefresh(key string) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
+	close(s.inFlight[key])
 	delete(s.inFlight, key)
 }
 

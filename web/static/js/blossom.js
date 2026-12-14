@@ -99,7 +99,6 @@ export async function blossomUploadBlob(file, options = {}) {
         headers: {
           Authorization: authHeader,
           "Content-Type": mime,
-          "Content-Length": String(blob.size),
           "X-SHA-256": sha256Hex,
         },
         body: blob,
@@ -122,7 +121,6 @@ export async function blossomUploadBlob(file, options = {}) {
     }
     if (!response.ok) {
       lastErr = reason || `HTTP ${response.status} from ${domain}`;
-      if (response.status >= 500 || response.status === 429) continue;
       continue;
     }
     let payload;

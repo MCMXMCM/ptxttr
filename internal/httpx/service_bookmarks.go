@@ -49,10 +49,13 @@ func (s *Server) bookmarksEvent(ctx context.Context, pubkey string, relays []str
 		Kinds:   []int{nostrx.KindBookmarkList},
 		Limit:   20,
 	})
-	if err == nil && len(fetched) > 0 {
-		_, _ = s.store.SaveEvents(ctx, fetched)
-		if latest, latestErr := s.store.LatestReplaceable(ctx, pubkey, nostrx.KindBookmarkList); latestErr == nil && latest != nil {
-			return latest
+	if err == nil {
+		s.store.MarkRefreshed(ctx, "bookmark_list", pubkey)
+		if len(fetched) > 0 {
+			_, _ = s.store.SaveEvents(ctx, fetched)
+			if latest, latestErr := s.store.LatestReplaceable(ctx, pubkey, nostrx.KindBookmarkList); latestErr == nil && latest != nil {
+				return latest
+			}
 		}
 	}
 	return event

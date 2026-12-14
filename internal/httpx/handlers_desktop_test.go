@@ -288,3 +288,50 @@ func TestHandleDesktopStorageRejectsTooSmallCacheLimit(t *testing.T) {
 		t.Fatalf("code=%d want 400", rec.Code)
 	}
 }
+
+func TestDesktopDocumentsNeverUseCanonicalGuestBundle(t *testing.T) {
+	srv, st := testServer(t)
+	srv.cfg.DesktopMode = true
+	ctx := context.Background()
+	note := signedMutationEvent(t, nostrx.KindTextNote, "desktop note", nil)
+	if err := st.SaveEvent(ctx, note); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/", "/feed", "/thread/" + note.ID, "/u/" + note.PubKey} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", target, rec.Code)
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, `data-guest-document="1"`) || strings.Contains(body, "/build/guest.js") {
+			t.Fatalf("%s rendered hosted guest bundle in desktop mode", target)
+		}
+		if !strings.Contains(body, "/build/entry.js") {
+			t.Fatalf("%s missing full desktop entry bundle", target)
+		}
+		if !strings.Contains(body, `data-ptxt-desktop-mode="1"`) {
+			t.Fatalf("%s missing desktop mode document marker", target)
+		}
+	}
+}
+
+func TestDesktopAnonymousProfileFetchesColdPostsOnFirstVisit(t *testing.T) {
+	srv, _ := newTestServer(t, testServerOptions{relayTimeout: time.Second})
+	srv.cfg.DesktopMode = true
+	note := signedMutationEvent(t, nostrx.KindTextNote, "desktop cold anonymous post", nil)
+	relay := newRelayWithEvents(t, []nostrx.Event{note})
+	defer relay.Close()
+	req := httptest.NewRequest(http.MethodGet, "/u/"+note.PubKey, nil)
+	req.Header.Set(headerRelays, wsURL(relay.URL))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "desktop cold anonymous post") {
+		t.Fatalf("expected desktop anonymous cold profile to render fetched post on first visit")
+	}
+}

@@ -132,20 +132,6 @@ func TestDefaultLoggedOutAuthorResolutionIncludesPinnedProfile(t *testing.T) {
 	}
 }
 
-func TestSeedCrawlerTargetsIncludePinnedProfile(t *testing.T) {
-	targets := appendPinnedSeedContactTargets(nil)
-	if len(targets) != 1 {
-		t.Fatalf("targets len = %d, want 1", len(targets))
-	}
-	if targets[0].EntityID != defaultLoggedOutPinnedProfilePubkey {
-		t.Fatalf("target = %+v, want pinned profile", targets[0])
-	}
-	targets = appendPinnedSeedContactTargets(targets)
-	if len(targets) != 1 {
-		t.Fatalf("duplicate pinned target appended, len = %d", len(targets))
-	}
-}
-
 func TestAnonymousThreadRendersCachedRootAndFiltersReplies(t *testing.T) {
 	srv, st := testServer(t)
 	ctx := context.Background()

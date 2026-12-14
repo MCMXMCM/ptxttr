@@ -30,6 +30,7 @@ function bindViewMoreButton(content) {
 }
 
 function addViewMore(content) {
+  if (content.closest("#thread-focus, .thread-tree-root-note")) return;
   if (content.dataset.ptxtViewMoreBound === "1") {
     if (content.classList.contains("is-collapsed")) {
       bindViewMoreButton(content);

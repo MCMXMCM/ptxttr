@@ -109,7 +109,8 @@ func TestStoreEventsAndDerivedQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stats.Events != 5 || stats.Tags != 2 || stats.RelayEvents != 5 {
+	// The follow list's p tag lives in follow_edges, not tags.
+	if stats.Events != 5 || stats.Tags != 1 || stats.RelayEvents != 5 {
 		t.Fatalf("unexpected stats: %#v", stats)
 	}
 }
@@ -1497,9 +1498,6 @@ func TestRelayHintsCanReadThroughLRUSidecar(t *testing.T) {
 	if _, err := st.db.ExecContext(ctx, `DELETE FROM relay_hints_ranked`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.db.ExecContext(ctx, `DELETE FROM relay_hints_cache`); err != nil {
-		t.Fatal(err)
-	}
 
 	writeHints, err := st.RelayHintsForPubkeyByUsage(ctx, target, nostrx.RelayUsageWrite)
 	if err != nil {
@@ -1762,90 +1760,6 @@ func TestRecentSummariesByAuthorsCursorBatchesLargeAuthorList(t *testing.T) {
 	}
 	if len(out) != 1 || out[0].ID != "heavy-batch-note-1" || out[0].PubKey != notePub {
 		t.Fatalf("unexpected summaries: %#v", out)
-	}
-}
-
-func TestSeedContactFrontierTouchAndStaleBatch(t *testing.T) {
-	ctx := context.Background()
-	st := openTestStore(t, ctx)
-	pk := strings.Repeat("ab", 32)
-	if err := st.TouchSeedContactFrontier(ctx, []string{pk}, 5); err != nil {
-		t.Fatal(err)
-	}
-	batch, err := st.StaleSeedContactBatch(ctx, time.Now().Unix(), 10, 12)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch) != 1 || batch[0].EntityType != EntityTypeSeedContact || batch[0].EntityID != pk {
-		t.Fatalf("unexpected batch: %#v", batch)
-	}
-	if err := st.DeleteHydrationState(ctx, EntityTypeSeedContact, pk); err != nil {
-		t.Fatal(err)
-	}
-	batch2, err := st.StaleSeedContactBatch(ctx, time.Now().Unix(), 10, 12)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch2) != 0 {
-		t.Fatalf("expected empty batch after delete, got %#v", batch2)
-	}
-}
-
-func TestSeedContactTemporaryGiveUpAndReTouch(t *testing.T) {
-	ctx := context.Background()
-	st := openTestStore(t, ctx)
-	pk := strings.Repeat("cd", 32)
-	if err := st.TouchSeedContactFrontier(ctx, []string{pk}, 1); err != nil {
-		t.Fatal(err)
-	}
-	maxFail := 3
-	for i := 0; i < maxFail; i++ {
-		if err := st.MarkHydrationAttempt(ctx, EntityTypeSeedContact, pk, false, time.Millisecond); err != nil {
-			t.Fatal(err)
-		}
-	}
-	batch, err := st.StaleSeedContactBatch(ctx, time.Now().Add(24*time.Hour).Unix(), 10, maxFail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch) != 0 {
-		t.Fatalf("expected give-up (fail_count >= max), got %#v", batch)
-	}
-	if err := st.TouchSeedContactFrontier(ctx, []string{pk}, 4); err != nil {
-		t.Fatal(err)
-	}
-	batch2, err := st.StaleSeedContactBatch(ctx, time.Now().Unix(), 10, maxFail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch2) != 1 || batch2[0].EntityID != pk {
-		t.Fatalf("expected re-touch to revive row, got %#v", batch2)
-	}
-}
-
-func TestSeedContactSuccessBecomesEligibleAfterRetryAt(t *testing.T) {
-	ctx := context.Background()
-	st := openTestStore(t, ctx)
-	pk := strings.Repeat("ef", 32)
-	if err := st.TouchSeedContactFrontier(ctx, []string{pk}, 2); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.MarkHydrationAttempt(ctx, EntityTypeSeedContact, pk, true, time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	batch, err := st.StaleSeedContactBatch(ctx, time.Now().Unix(), 10, 12)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch) != 0 {
-		t.Fatalf("expected successful contact to remain quiet before retry_at, got %#v", batch)
-	}
-	batch2, err := st.StaleSeedContactBatch(ctx, time.Now().Add(24*time.Hour).Unix(), 10, 12)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(batch2) != 1 || batch2[0].EntityID != pk {
-		t.Fatalf("expected successful contact to recur after retry_at, got %#v", batch2)
 	}
 }
 

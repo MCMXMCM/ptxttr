@@ -1,19 +1,7 @@
 import { addAsciiWidthHint } from "./ascii-width-hint.js";
-import {
-  appendClientFeedPage,
-  appendClientNotificationsPage,
-  appendClientProfilePage,
-  appendClientReadsPage,
-  appendClientSearchPage,
-  isRelayNativeFeed,
-  isRelayNativeProfile,
-  appendClientTagPage,
-  isRelayNativeTag,
-} from "./client-render.js";
 import { wireAvatarImageFallbacks } from "./layout.js";
 import { fetchWithSession, normalizedPubkey } from "./session.js";
 import { refreshVisibleFeedNoteMetadata } from "./feed-metadata.js";
-import { shouldUseClientProfilePagination } from "./feed-pagination.js";
 import { bindProfileStatLinks } from "./profile-tabs.js";
 import { initViewMore } from "./notes.js";
 import { syncBookmarkState } from "./bookmarks.js";
@@ -110,7 +98,6 @@ function initFeedLoadMoreButton(root, button) {
   const isTag = feedPathname.startsWith("/tag/");
   const isNotifications = feedPath === "/notifications";
   const isProfile = feedPathname.startsWith("/u/");
-  const serverFragmentRoute = isHomeFeed || isReads || isSearch || isTag || isProfile;
   const cursorFromHeaders = isReads || isSearch || isTag || isNotifications || isProfile;
   const profilePanel = isProfile ? button.closest(".user-tab-panel") : null;
   const feed = isReads
@@ -185,165 +172,6 @@ function initFeedLoadMoreButton(root, button) {
     });
     let reachedEnd = false;
     try {
-      if (!serverFragmentRoute && isHomeFeed && isRelayNativeFeed(root)) {
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 18,
-            statusMessage: "requesting relay page...",
-          });
-        }
-        const result = await appendClientFeedPage(root);
-        if (!loadMoreContextIsLive(feed, button)) return;
-        const hasMore = result.hasMore;
-        button.dataset.hasMore = hasMore ? "1" : "0";
-        if (!result.appended) {
-          if (!hasMore) {
-            reachedEnd = true;
-            setNoMore();
-            await settleRetroLoader(loader, { completionMessage: "feed is caught up." });
-            hideInlineRetroLoader(button, { keepTargetHidden: true });
-            return;
-          }
-          button.textContent = defaultLabel;
-          if (result.cursorAdvanced) {
-            if (loader) {
-              setRetroLoaderProgress(loader, {
-                percent: 66,
-                statusMessage: "advancing to the next cursor...",
-              });
-            }
-            scheduleLoadMoreRetry(feed, button, loadMore);
-          } else {
-            hideInlineRetroLoader(button);
-          }
-          return;
-        }
-        if (!hasMore) {
-          reachedEnd = true;
-          setNoMore();
-          await settleRetroLoader(loader, { completionMessage: "feed is caught up." });
-          hideInlineRetroLoader(button, { keepTargetHidden: true });
-          return;
-        }
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 86,
-            statusMessage: "rendering page...",
-          });
-        }
-        await settleRetroLoader(loader);
-        hideInlineRetroLoader(button);
-        button.textContent = defaultLabel;
-        return;
-      }
-
-      if (!serverFragmentRoute && isTag && isRelayNativeTag(root)) {
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 18,
-            statusMessage: "requesting tagged notes...",
-          });
-        }
-        const result = await appendClientTagPage(root);
-        if (!loadMoreContextIsLive(feed, button)) return;
-        const hasMore = result.hasMore;
-        button.dataset.hasMore = hasMore ? "1" : "0";
-        if (!result.appended) {
-          if (!hasMore) {
-            reachedEnd = true;
-            setNoMore();
-            await settleRetroLoader(loader, { completionMessage: "tag feed is caught up." });
-            hideInlineRetroLoader(button, { keepTargetHidden: true });
-            return;
-          }
-          button.textContent = defaultLabel;
-          if (result.cursorAdvanced) {
-            if (loader) {
-              setRetroLoaderProgress(loader, {
-                percent: 66,
-                statusMessage: "advancing to the next cursor...",
-              });
-            }
-            scheduleLoadMoreRetry(feed, button, loadMore);
-          } else {
-            hideInlineRetroLoader(button);
-          }
-          return;
-        }
-        if (!hasMore) {
-          reachedEnd = true;
-          setNoMore();
-          await settleRetroLoader(loader, { completionMessage: "tag feed is caught up." });
-          hideInlineRetroLoader(button, { keepTargetHidden: true });
-          return;
-        }
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 86,
-            statusMessage: "rendering notes...",
-          });
-        }
-        await settleRetroLoader(loader);
-        hideInlineRetroLoader(button);
-        button.textContent = defaultLabel;
-        return;
-      }
-
-      if (shouldUseClientProfilePagination({
-        isProfileRoute: isProfile,
-        relayNativeProfile: isRelayNativeProfile(root),
-      })) {
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 18,
-            statusMessage: "requesting profile posts...",
-          });
-        }
-        const result = await appendClientProfilePage(root);
-        if (!loadMoreContextIsLive(feed, button)) return;
-        const hasMore = result.hasMore;
-        button.dataset.hasMore = hasMore ? "1" : "0";
-        if (!result.appended) {
-          if (!hasMore) {
-            reachedEnd = true;
-            setNoMore();
-            await settleRetroLoader(loader, { completionMessage: "profile is caught up." });
-            hideInlineRetroLoader(button);
-            return;
-          }
-          button.textContent = defaultLabel;
-          if (result.cursorAdvanced) {
-            if (loader) {
-              setRetroLoaderProgress(loader, {
-                percent: 66,
-                statusMessage: "advancing to the next cursor...",
-              });
-            }
-            scheduleLoadMoreRetry(feed, button, loadMore);
-          } else {
-            hideInlineRetroLoader(button);
-          }
-          return;
-        }
-        if (!hasMore) {
-          reachedEnd = true;
-          setNoMore();
-          await settleRetroLoader(loader, { completionMessage: "profile is caught up." });
-          hideInlineRetroLoader(button);
-          return;
-        }
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 86,
-            statusMessage: "rendering posts...",
-          });
-        }
-        await settleRetroLoader(loader);
-        hideInlineRetroLoader(button);
-        button.textContent = defaultLabel;
-        return;
-      }
-
       if (isNotifications && directRelayNativeNotifications(feed)) {
         if (loader) {
           setRetroLoaderProgress(loader, {
@@ -351,6 +179,7 @@ function initFeedLoadMoreButton(root, button) {
             statusMessage: "requesting notifications...",
           });
         }
+        const { appendClientNotificationsPage } = await import("./client-render.js");
         const result = await appendClientNotificationsPage(root);
         if (!loadMoreContextIsLive(feed, button)) return;
         const hasMore = result.hasMore;
@@ -388,110 +217,6 @@ function initFeedLoadMoreButton(root, button) {
           setRetroLoaderProgress(loader, {
             percent: 86,
             statusMessage: "rendering notifications...",
-          });
-        }
-        await settleRetroLoader(loader);
-        hideInlineRetroLoader(button);
-        button.textContent = defaultLabel;
-        return;
-      }
-
-      if (!serverFragmentRoute && isReads) {
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 18,
-            statusMessage: "requesting reads...",
-          });
-        }
-        const result = await appendClientReadsPage(root);
-        if (!loadMoreContextIsLive(feed, button)) return;
-        const hasMore = result.hasMore;
-        button.dataset.hasMore = hasMore ? "1" : "0";
-        if (!result.appended) {
-          if (!hasMore) {
-            reachedEnd = true;
-            setNoMore();
-            await settleRetroLoader(loader, { completionMessage: "reads are caught up." });
-            hideInlineRetroLoader(button, { keepTargetHidden: true });
-            return;
-          }
-          button.textContent = defaultLabel;
-          if (result.cursorAdvanced) {
-            if (loader) {
-              setRetroLoaderProgress(loader, {
-                percent: 66,
-                statusMessage: "advancing to the next cursor...",
-              });
-            }
-            scheduleLoadMoreRetry(feed, button, loadMore);
-          } else {
-            hideInlineRetroLoader(button);
-          }
-          return;
-        }
-        if (!hasMore) {
-          reachedEnd = true;
-          setNoMore();
-          await settleRetroLoader(loader, { completionMessage: "reads are caught up." });
-          hideInlineRetroLoader(button, { keepTargetHidden: true });
-          return;
-        }
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 86,
-            statusMessage: "rendering reads...",
-          });
-        }
-        await settleRetroLoader(loader);
-        hideInlineRetroLoader(button);
-        button.textContent = defaultLabel;
-        return;
-      }
-
-      if (!serverFragmentRoute && isSearch) {
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 18,
-            statusMessage: "requesting search results...",
-          });
-        }
-        const result = await appendClientSearchPage(root);
-        if (!loadMoreContextIsLive(feed, button)) return;
-        const hasMore = result.hasMore;
-        button.dataset.hasMore = hasMore ? "1" : "0";
-        if (!result.appended) {
-          if (!hasMore) {
-            reachedEnd = true;
-            setNoMore();
-            await settleRetroLoader(loader, { completionMessage: "search results are caught up." });
-            hideInlineRetroLoader(button, { keepTargetHidden: true });
-            return;
-          }
-          button.textContent = defaultLabel;
-          if (result.cursorAdvanced) {
-            if (loader) {
-              setRetroLoaderProgress(loader, {
-                percent: 66,
-                statusMessage: "advancing to the next cursor...",
-              });
-            }
-            scheduleLoadMoreRetry(feed, button, loadMore);
-          } else {
-            hideInlineRetroLoader(button);
-          }
-          return;
-        }
-        if (!hasMore) {
-          reachedEnd = true;
-          setNoMore();
-          await settleRetroLoader(loader, { completionMessage: "search results are caught up." });
-          hideInlineRetroLoader(button, { keepTargetHidden: true });
-          return;
-        }
-        if (loader) {
-          setRetroLoaderProgress(loader, {
-            percent: 86,
-            statusMessage: "rendering results...",
           });
         }
         await settleRetroLoader(loader);

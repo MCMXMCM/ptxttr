@@ -1,11 +1,7 @@
 {{define "edit_profile"}}
-{{template "document_start" .}}
 <div>
   {{template "edit_profile_main" .}}
-  {{template "right_rail_static" .}}
 </div>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/layout.js"}}"></script>
-{{template "document_end" .}}
 {{end}}
 
 {{define "edit_profile_main"}}
@@ -14,7 +10,7 @@
     <h1>Edit profile</h1>
   </section>
   <div data-profile-edit-section hidden>
-    <p class="muted">Profile metadata updates publish as signed kind 0 events through your selected relays. Relay management now lives in <a href="/settings" data-relay-aware>Settings</a>.</p>
+    <p class="muted">Changes publish to your selected relays.</p>
     <section class="settings-card">
       <form class="settings-form" data-profile-metadata-form>
         <div class="settings-grid">
@@ -45,13 +41,13 @@
         <p class="muted" data-profile-metadata-status>Load your session to edit profile metadata.</p>
         <div class="toolbar dialog-actions">
           <button type="button" class="profile-action-link" data-logout data-logout-redirect="/login">Log out</button>
-          <button type="submit" class="profile-action-link" data-profile-metadata-submit>Publish Metadata</button>
+          <button type="submit" class="profile-action-link" data-profile-metadata-submit disabled>Publish Metadata</button>
         </div>
       </form>
     </section>
   </div>
   <p class="muted" data-profile-edit-guest-note>
-    Log in with a signing-capable method to edit profile metadata.
+    <a href="/login">Log in with a signing account</a> to edit your profile.
   </p>
 </section>
 {{end}}

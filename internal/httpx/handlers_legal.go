@@ -20,8 +20,7 @@ func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderInfoPage(w http.ResponseWriter, r *http.Request, title, active string) {
 	data := AboutPageData{
-		BasePageData: s.basePageData(r, title, active, ""),
+		BasePageData: s.basePageData(r, title, active, "feed-shell"),
 	}
-	data.HideTrendingRail = true
 	s.render(w, active, data)
 }

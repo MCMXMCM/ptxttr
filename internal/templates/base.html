@@ -3,10 +3,10 @@
 <html lang="en" class="ascii-enhanced" data-ptxt-image-mode="on" data-asset-base="{{.AssetBasePath}}" data-asset-version="{{.AssetVersion}}"{{if .DesktopMode}} data-ptxt-desktop-mode="1"{{end}}>
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-  <link rel="icon" href="{{assetPath .AssetBasePath "/static/img/ascritch_icon_black.ico"}}" type="image/x-icon" media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="{{assetPath .AssetBasePath "/static/img/ascritch_icon_black.ico"}}" type="image/x-icon" media="(prefers-color-scheme: light)">
   <link rel="icon" href="{{assetPath .AssetBasePath "/static/img/ascritch_icon_white.ico"}}" type="image/x-icon" media="(prefers-color-scheme: dark)">
-  <link rel="icon" type="image/png" href="{{assetPath .AssetBasePath "/static/img/ascritch_icon_black_180.png"}}" media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)">
+  <link rel="icon" type="image/png" href="{{assetPath .AssetBasePath "/static/img/ascritch_icon_black_180.png"}}" media="(prefers-color-scheme: light)">
   <link rel="icon" type="image/png" href="{{assetPath .AssetBasePath "/static/img/ascritch_icon_white_180.png"}}" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="{{assetPath .AssetBasePath "/static/img/ascritch_icon_black_180.png"}}" media="(prefers-color-scheme: light)">
   <link rel="apple-touch-icon" href="{{assetPath .AssetBasePath "/static/img/ascritch_icon_white_180.png"}}" media="(prefers-color-scheme: dark)">
@@ -28,25 +28,19 @@
   <script src="{{assetPath .AssetBasePath "/static/js/thread-view-bootstrap.js"}}"></script>
   <link rel="stylesheet" href="{{assetPath .AssetBasePath "/static/css/app.css"}}">
   <link rel="preload" href="{{assetPath .AssetBasePath "/static/fonts/local-mono-variable.woff2"}}" as="font" type="font/woff2" crossorigin>
-  {{if .GuestSliceV2}}
-  <script type="module" src="{{assetPath .AssetBasePath "/static/build/guest.js"}}"></script>
+  {{if .GuestDocument}}
+  <script type="module" data-guest-entry src="{{assetPath .AssetBasePath "/static/build/guest.js"}}"></script>
   {{else}}
   <script type="module" src="{{assetPath .AssetBasePath "/static/build/entry.js"}}"></script>
   {{end}}
 </head>
-<body id="top"{{if .PageClass}} class="{{.PageClass}}"{{end}}{{if .GuestSliceV2}} data-guest-v2="1" data-guest-generation="{{.GuestGeneration}}"{{end}}>
+<body id="top"{{if .PageClass}} class="{{.PageClass}}"{{end}}{{if .GuestDocument}} data-guest-document="1" data-guest-generation="{{.GuestGeneration}}"{{end}}>
   {{if .DesktopMode}}<div class="desktop-window-drag-region" data-desktop-window-drag-region aria-hidden="true"></div>{{end}}
   {{if ne .PageClass "feed-shell"}}
     <header class="site-header">
       <div class="brand"><a href="/" data-relay-aware data-feed-home>Plain Text Nostr</a></div>
       <nav aria-label="Primary">
-        {{if eq .PageClass "share-page"}}
         <a href="/about" data-relay-aware {{if eq .Active "about"}}aria-current="page"{{end}}>About</a>
-        {{else}}
-        <a href="/" data-relay-aware data-feed-home {{if eq .Active "feed"}}aria-current="page"{{end}}>Feed</a>
-        <a href="/login" data-relay-aware {{if eq .Active "login"}}aria-current="page"{{end}}>Login</a>
-        <a href="/relays" data-relay-aware {{if eq .Active "relays"}}aria-current="page"{{end}}>Relays</a>
-        {{end}}
       </nav>
     </header>
   {{end}}
@@ -66,12 +60,6 @@
 {{template "post_placeholder_dialog" .}}
 {{end}}
   </main>
-  {{if and (ne .PageClass "feed-shell") (ne .PageClass "share-page")}}
-    <footer class="site-footer">
-      <a href="#top">Back to Top</a>
-      <span>Built plain first.</span>
-    </footer>
-  {{end}}
 </body>
 </html>
 {{end}}

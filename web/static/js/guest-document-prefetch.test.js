@@ -49,7 +49,7 @@ globalThis.fetch = (url) => {
   return Promise.resolve();
 };
 globalThis.document = {
-  body: { dataset: { guestV2: "1" } },
+  body: { dataset: { guestDocument: "1" } },
   head: { appendChild: (node) => appended.push(node) },
   createElement: () => ({}),
   addEventListener: (type, handler) => listeners.set(type, handler),

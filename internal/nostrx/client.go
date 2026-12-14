@@ -255,16 +255,19 @@ func (c *Client) acquireOutbound(ctx context.Context) error {
 	if ch == nil {
 		return nil
 	}
+	select {
+	case ch <- struct{}{}:
+		return nil
+	default:
+	}
 	start := time.Now()
 	select {
 	case <-ctx.Done():
 		c.outboundCancel.Add(1)
 		return ctx.Err()
 	case ch <- struct{}{}:
-		if waited := time.Since(start); waited > 0 {
-			c.outboundWait.Add(1)
-			c.outboundWaitNs.Add(uint64(waited))
-		}
+		c.outboundWait.Add(1)
+		c.outboundWaitNs.Add(uint64(time.Since(start)))
 		return nil
 	}
 }
@@ -964,8 +967,12 @@ func (c *Client) FetchRelayInfo(ctx context.Context, relayURL string) RelayInfo 
 	if err != nil {
 		return RelayInfo{URL: relayURL, Error: err.Error()}
 	}
-	infoURL := strings.Replace(normalized, "wss://", "https://", 1)
-	infoURL = strings.Replace(infoURL, "ws://", "http://", 1)
+	infoURL := normalized
+	if strings.HasPrefix(infoURL, "wss://") {
+		infoURL = "https://" + strings.TrimPrefix(infoURL, "wss://")
+	} else if strings.HasPrefix(infoURL, "ws://") {
+		infoURL = "http://" + strings.TrimPrefix(infoURL, "ws://")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, infoURL, nil)
 	if err != nil {
 		return RelayInfo{URL: normalized, Error: err.Error()}
@@ -981,7 +988,7 @@ func (c *Client) FetchRelayInfo(ctx context.Context, relayURL string) RelayInfo 
 		return RelayInfo{URL: normalized, Error: fmt.Sprintf("NIP-11 returned %s", res.Status)}
 	}
 	var info RelayInfo
-	if err := json.NewDecoder(res.Body).Decode(&info); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&info); err != nil {
 		return RelayInfo{URL: normalized, Error: err.Error()}
 	}
 	info.URL = normalized

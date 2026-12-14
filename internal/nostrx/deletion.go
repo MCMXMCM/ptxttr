@@ -31,7 +31,7 @@ func DeletionEventIDs(event *Event) []string {
 			continue
 		}
 		id := CanonicalHex64(tag[1])
-		if len(id) != 64 || seen[id] {
+		if len(id) != 64 || !isHex(id) || seen[id] {
 			continue
 		}
 		seen[id] = true
@@ -54,7 +54,8 @@ func ValidateDeletionHTTPAPIShape(event Event) error {
 		}
 		switch tag[0] {
 		case "e":
-			if len(CanonicalHex64(tag[1])) != 64 {
+			id := CanonicalHex64(tag[1])
+			if len(id) != 64 || !isHex(id) {
 				return errors.New("kind 5 e tag must contain a 64-character hex event id")
 			}
 		case "k":

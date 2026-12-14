@@ -69,7 +69,7 @@ test.describe("guest state regressions", () => {
     expect(requestedDepth).toBe("1");
   });
 
-  test("guest-v2 thread clicks use one authoritative SSR document", async ({ page, request }) => {
+  test("guest thread clicks use one authoritative SSR document", async ({ page, request }) => {
     const seeded = await request.post(`/debug/seed-note?id=${ROOT_ID}&pubkey=${"6".repeat(64)}`);
     expect(seeded.ok()).toBeTruthy();
     let documentRequests = 0;
@@ -82,7 +82,7 @@ test.describe("guest state regressions", () => {
     });
 
     await page.goto("/feed");
-    test.skip(await page.locator("body").getAttribute("data-guest-v2") !== "1", "requires PTXT_GUEST_SLICE_V2=1");
+    await expect(page.locator("body")).toHaveAttribute("data-guest-document", "1");
     await page.locator("[data-feed-heading]").waitFor({ state: "visible" });
     await page.evaluate(({ rootID }) => {
       const feed = document.querySelector("#feed");
@@ -182,7 +182,6 @@ test.describe("guest state regressions", () => {
 
     await page.goto("/feed");
     await page.locator("[data-feed-heading]").waitFor({ state: "visible" });
-    const guestV2 = await page.locator("body").getAttribute("data-guest-v2") === "1";
     await page.evaluate(({ pubkey, avatar }) => {
       const card = document.createElement("article");
       card.className = "note";
@@ -200,31 +199,18 @@ test.describe("guest state regressions", () => {
     await expect(page).toHaveURL(new RegExp(`/u/${OUTSIDE_AUTHOR_ID}$`));
     await expect(page).toHaveTitle("User | Plain Text Nostr");
     await expect(page.locator("#user-header .profile-display-name")).not.toHaveClass(/text-skeleton/);
-    if (!guestV2) {
-      await expect(page.locator("#user-header .profile-display-name")).toHaveText("Known Feed Author", { timeout: 800 });
-      await expect(page.locator("#user-header img.profile-avatar")).toHaveAttribute(
-        "data-ptxt-avatar-original-src",
-        knownAvatar,
-        { timeout: 800 },
-      );
-    }
     await expect(page.locator(`#note-${OUTSIDE_PROFILE_NOTE_ID}`)).toContainText("e2e seeded note");
     await expect(page.locator('[data-retro-loader-type="profile-posts"]')).toHaveCount(0);
-    if (guestV2) {
-      // Chromium can answer the click from the guest speculation-rules
-      // prefetch, which Playwright does not report as a request.
-      const prefetched = await page.evaluate(() => {
-        const navigation = /** @type {(PerformanceEntry & { deliveryType?: string }) | undefined} */ (
-          performance.getEntriesByType("navigation")[0]
-        );
-        return navigation?.deliveryType === "navigational-prefetch";
-      });
-      expect(documentRequests).toBe(prefetched ? 0 : 1);
-      expect(profileFetchRequests).toBe(0);
-    } else {
-      expect(documentRequests).toBe(0);
-      expect(profileFetchRequests).toBe(1);
-    }
+    // Chromium can answer the click from the guest speculation-rules
+    // prefetch, which Playwright does not report as a request.
+    const prefetched = await page.evaluate(() => {
+      const navigation = /** @type {(PerformanceEntry & { deliveryType?: string }) | undefined} */ (
+        performance.getEntriesByType("navigation")[0]
+      );
+      return navigation?.deliveryType === "navigational-prefetch";
+    });
+    expect(documentRequests).toBe(prefetched ? 0 : 1);
+    expect(profileFetchRequests).toBe(0);
   });
 
   test("direct cached thread renders even when its root author is outside guest WoT", async ({ page, request }) => {
@@ -241,7 +227,7 @@ test.describe("guest state regressions", () => {
 
   test("new guest notes are fully staged before the button reveals them", async ({ page }) => {
     await page.goto("/feed");
-    test.skip(await page.locator("body").getAttribute("data-guest-v2") !== "1", "requires PTXT_GUEST_SLICE_V2=1");
+    await expect(page.locator("body")).toHaveAttribute("data-guest-document", "1");
     await page.locator("[data-feed-heading]").waitFor({ state: "visible" });
 
     const generation = Number(await page.locator("body").getAttribute("data-guest-generation") || 0) + 1;
@@ -263,7 +249,7 @@ test.describe("guest state regressions", () => {
       await route.fulfill({
         status: 200,
         contentType: "text/html; charset=utf-8",
-        body: `<!doctype html><html><body data-guest-v2="1" data-guest-generation="${generation}">
+        body: `<!doctype html><html><body data-guest-document="1" data-guest-generation="${generation}">
           <section id="feed" data-feed>
             <article class="note" id="note-${newID}" data-created-at="200" data-ascii-author="Ready Author" data-ascii-avatar="${avatar}">
               <div class="ascii-card"><a class="note-feed-avatar"><img src="${avatar}" data-ptxt-avatar-original-src="${avatar}" alt=""></a><strong>Ready Author</strong></div>

@@ -6,7 +6,7 @@ import esbuild from "esbuild";
 
 const staticRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// Guest-v2 documents never talk to relays or sign events. These modules (and
+// Guest documents never talk to relays or sign events. These modules (and
 // the libraries behind them) may load after a viewer acts, but nothing an
 // anonymous page loads at startup, on idle or for thread controls may import
 // them statically.
@@ -61,6 +61,7 @@ function relayAndSigningModulesIn(entryPoint) {
 describe("anonymous bundle", () => {
   it("keeps relay and signing modules out of the startup chunks", () => {
     assert.deepEqual(relayAndSigningModulesIn("js/app/guest-entry.js"), []);
+    assert.deepEqual(relayAndSigningModulesIn("js/app/guest-document.js"), []);
   });
 
   it("keeps them out of the idle ASCII enhancement", () => {

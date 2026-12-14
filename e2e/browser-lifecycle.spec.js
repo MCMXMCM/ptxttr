@@ -18,18 +18,17 @@ test.describe("browser lifecycle", () => {
       const nativeSetInterval = window.setInterval.bind(window);
       const nativeClearInterval = window.clearInterval.bind(window);
       const active = new Set();
-      let created = 0;
+      // Count the feed poll, excluding short-lived loader and animation intervals.
       window.setInterval = (handler, timeout, ...args) => {
         const id = nativeSetInterval(handler, timeout, ...args);
-        active.add(id);
-        created += 1;
+        if (timeout === 30_000 || timeout === 120_000) active.add(id);
         return id;
       };
       window.clearInterval = (id) => {
         active.delete(id);
         return nativeClearInterval(id);
       };
-      window.__ptxtIntervalStats = () => ({ active: active.size, created });
+      window.__ptxtIntervalStats = () => active.size;
     });
 
     await installRelayNativeE2E(page, {
@@ -40,7 +39,7 @@ test.describe("browser lifecycle", () => {
 
     await page.goto("/feed");
     await expect(page.locator(`#feed #note-${FEED_NOTE_ID}`)).toBeVisible({ timeout: 30_000 });
-    const before = await page.evaluate(() => window.__ptxtIntervalStats());
+    await expect.poll(() => page.evaluate(() => window.__ptxtIntervalStats())).toBe(1);
 
     await page.evaluate(() => {
       const event = new Event("pageshow");
@@ -50,6 +49,6 @@ test.describe("browser lifecycle", () => {
     });
 
     const after = await page.evaluate(() => window.__ptxtIntervalStats());
-    expect(after.active).toBe(before.active);
+    expect(after).toBe(1);
   });
 });

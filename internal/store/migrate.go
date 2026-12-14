@@ -49,6 +49,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		// SQLite would fall back to a sort step over the whole kind partition.
 		`CREATE INDEX IF NOT EXISTS idx_events_kind_pubkey_created ON events(kind, pubkey, created_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_inserted_at ON events(inserted_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_last_accessed_at ON events(last_accessed_at ASC)`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content)`,
 		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS trg_events_fts_insert AFTER INSERT ON events
 		WHEN NEW.kind IN (%d, %d)
@@ -182,7 +183,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			PRIMARY KEY(note_id, reactor_pubkey),
 			FOREIGN KEY(note_id) REFERENCES events(id) ON DELETE CASCADE
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_note_reaction_latest_note ON note_reaction_latest(note_id)`,
+		`DROP INDEX IF EXISTS idx_note_reaction_latest_note`,
 		`CREATE TABLE IF NOT EXISTS trending_cache (
 			timeframe TEXT NOT NULL,
 			cohort_key TEXT NOT NULL DEFAULT '',
@@ -196,7 +197,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			computed_at INTEGER NOT NULL,
 			PRIMARY KEY(timeframe, cohort_key, position)
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_trending_cache_timeframe ON trending_cache(timeframe, cohort_key, position)`,
+		`DROP INDEX IF EXISTS idx_trending_cache_timeframe`,
 		`CREATE TABLE IF NOT EXISTS follow_edges (
 			owner_pubkey TEXT NOT NULL,
 			target_pubkey TEXT NOT NULL,
@@ -213,13 +214,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			PRIMARY KEY(owner_pubkey, muted_pubkey)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_mute_list_pubkeys_muted ON mute_list_pubkeys(muted_pubkey, owner_pubkey)`,
-		`CREATE TABLE IF NOT EXISTS relay_hints_cache (
-			pubkey TEXT PRIMARY KEY,
-			relay_event_id TEXT NOT NULL,
-			relays_json TEXT NOT NULL DEFAULT '[]',
-			created_at INTEGER NOT NULL,
-			last_fetch_at INTEGER NOT NULL DEFAULT 0
-		)`,
+		`DROP TABLE IF EXISTS relay_hints_cache`,
 		`CREATE TABLE IF NOT EXISTS relay_hints_ranked (
 			pubkey TEXT PRIMARY KEY,
 			relay_event_id TEXT NOT NULL,
@@ -504,9 +499,6 @@ func (s *Store) ensureTrendingCacheShape(ctx context.Context) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE trending_cache_migrated RENAME TO trending_cache`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_trending_cache_timeframe ON trending_cache(timeframe, cohort_key, position)`); err != nil {
 		return err
 	}
 	return tx.Commit()

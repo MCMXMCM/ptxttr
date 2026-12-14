@@ -1,257 +1,77 @@
 {{define "relays"}}
-{{template "document_start" .}}
-<div>
-  <section class="feed-column shell-center">
-    <section class="page-heading">
-      <h1>Relays</h1>
-      <p class="muted">Inspect effective relay routing and edit your published NIP-65 relay list when signed in.</p>
-    </section>
-    <section class="settings-card">
-      <div class="settings-form settings-preferences">
-        <div class="settings-mode-tree-group">
-          <div class="settings-mode-tree-group-main">
-            <div class="settings-slider-tree settings-mode-tree-stacked">
-              <div class="settings-mode-branch" aria-hidden="true"></div>
-              <div class="settings-mode-row-head">
-                <strong>Effective Read Relays</strong>
-              </div>
-              <div class="settings-mode-row-body">
-                <ul class="relay-list" data-relay-insight-effective>
-                  <li class="muted">No effective read relays.</li>
-                </ul>
-              </div>
-            </div>
-            <div class="settings-slider-tree settings-mode-tree-stacked">
-              <div class="settings-mode-branch" aria-hidden="true"></div>
-              <div class="settings-mode-row-head">
-                <strong>Your Relay Preferences (NIP-65)</strong>
-              </div>
-              <div class="settings-mode-row-body">
-                <small class="muted">Write relays are your outbox publish targets. Read relays are where replies and reactions may be delivered.</small>
-                <p class="muted" data-relay-insight-status>Loading relay insight...</p>
-              </div>
-            </div>
-            <div class="settings-slider-tree settings-mode-tree-stacked">
-              <div class="settings-mode-branch" aria-hidden="true"></div>
-              <div class="settings-mode-row-head">
-                <strong>Published</strong>
-              </div>
-              <div class="settings-mode-row-body">
-                <ul class="relay-list" data-relay-insight-published>
-                  <li class="muted">No published relay preferences yet.</li>
-                </ul>
-              </div>
-            </div>
-            <div class="settings-slider-tree settings-mode-tree-stacked">
-              <div class="settings-mode-branch" aria-hidden="true"></div>
-              <div class="settings-mode-row-head">
-                <strong>Effective Defaults</strong>
-              </div>
-              <div class="settings-mode-row-body">
-                <ul class="relay-list" data-relay-insight-defaults>
-                  <li class="muted">No effective defaults available yet.</li>
-                </ul>
-              </div>
-            </div>
-            <div class="settings-slider-tree settings-mode-tree-stacked">
-              <div class="settings-mode-branch" aria-hidden="true"></div>
-              <div class="settings-mode-row-head">
-                <strong>Discovered Relay Hints</strong>
-              </div>
-              <div class="settings-mode-row-body">
-                <ul class="relay-list" data-relay-insight-discovered>
-                  <li class="muted">No discovered relay hints yet.</li>
-                </ul>
-              </div>
-            </div>
-            <div class="settings-slider-tree settings-mode-tree-stacked">
-              <div class="settings-mode-branch" aria-hidden="true"></div>
-              <div class="settings-mode-row-head">
-                <strong>Backend Recommendations</strong>
-              </div>
-              <div class="settings-mode-row-body">
-                <ul class="relay-list" data-relay-insight-recommended>
-                  <li class="muted">No recommendations available yet.</li>
-                </ul>
-              </div>
-            </div>
-            <div class="settings-slider-tree settings-mode-tree-stacked">
-              <div class="settings-mode-branch" aria-hidden="true"></div>
-              <div class="settings-mode-row-head">
-                <strong>Active Outbox Relays</strong>
-              </div>
-              <div class="settings-mode-row-body">
-                <p class="muted" data-relay-outbox-summary>No outbox routing data yet.</p>
-                <ul class="relay-list" data-relay-insight-outbox>
-                  <li class="muted">No active outbox relays yet.</li>
-                </ul>
-              </div>
-            </div>
-            <div class="settings-slider-tree settings-mode-tree-stacked" data-relay-edit-section hidden>
-              <div class="settings-mode-branch" aria-hidden="true"></div>
-              <div class="settings-mode-row-head">
-                <strong>Your Relay List</strong>
-              </div>
-              <div class="settings-mode-row-body">
-                <form class="settings-form" data-relay-preferences-form>
-                  <label>Relay URL
-                    <input type="text" name="relay" data-relay-preference-input placeholder="wss://relay.example.com">
-                  </label>
-                  <label>Usage
-                    <select name="usage" data-relay-preference-usage>
-                      <option value="any">Read + write</option>
-                      <option value="write">Write only</option>
-                      <option value="read">Read only</option>
-                    </select>
-                  </label>
-                  <div class="toolbar dialog-actions">
-                    <button type="button" data-relay-preference-add>Add relay</button>
-                    <button type="button" data-relay-preference-fetch>Fetch relay list</button>
-                    <button type="button" data-relay-preference-use-defaults>Use effective defaults</button>
-                    <button type="button" data-relay-preference-use-recommended>Use recommendations</button>
-                  </div>
-                  <ul class="relay-list" data-relay-preferences-list>
-                    <li class="muted">Add relay preferences here.</li>
-                  </ul>
-                  <div class="toolbar dialog-actions" data-relay-preferences-publish-actions hidden>
-                    <button type="submit" data-relay-preferences-submit>Publish relay preferences</button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  </section>
-  {{template "right_rail_static" .}}
-</div>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/layout.js"}}"></script>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/relays.js"}}"></script>
-{{template "document_end" .}}
-{{end}}
-
-{{define "relays_main"}}
-<section class="feed-column shell-center" data-shell-main>
+<section class="feed-column shell-main-top" data-shell-main>
   <section class="page-heading">
     <h1>Relays</h1>
-    <p class="muted">Inspect effective relay routing and edit your published NIP-65 relay list when signed in.</p>
+    <p class="muted">View your read relays and manage your published relay list.</p>
   </section>
-  <section class="settings-card">
-    <div class="settings-form settings-preferences">
-      <div class="settings-mode-tree-group">
-        <div class="settings-mode-tree-group-main">
-          <div class="settings-slider-tree settings-mode-tree-stacked">
-            <div class="settings-mode-branch" aria-hidden="true"></div>
-            <div class="settings-mode-row-head">
-              <strong>Effective Read Relays</strong>
-            </div>
-            <div class="settings-mode-row-body">
-              <ul class="relay-list" data-relay-insight-effective>
-                <li class="muted">No effective read relays.</li>
-              </ul>
-            </div>
+  <section class="settings-card relays-card">
+    <div class="settings-form settings-preferences relays-sections">
+      <section class="relay-section">
+        <h2>Effective Read Relays</h2>
+        <ul class="relay-list" data-relay-insight-effective>
+          <li class="muted">No effective read relays.</li>
+        </ul>
+      </section>
+      <section class="relay-section">
+        <h2>Your Relays (NIP-65)</h2>
+        <p class="muted" data-relay-insight-status>Loading relay insight...</p>
+        <ul class="relay-list" data-relay-insight-published>
+          <li class="muted">No published relay preferences yet.</li>
+        </ul>
+      </section>
+      <section class="relay-section settings-relay-advanced" hidden>
+        <h2>Effective Defaults</h2>
+        <ul class="relay-list" data-relay-insight-defaults>
+          <li class="muted">No effective defaults available yet.</li>
+        </ul>
+      </section>
+      <section class="relay-section settings-relay-advanced" hidden>
+        <h2>Discovered Relay Hints</h2>
+        <ul class="relay-list" data-relay-insight-discovered>
+          <li class="muted">No discovered relay hints yet.</li>
+        </ul>
+      </section>
+      <section class="relay-section settings-relay-advanced" hidden>
+        <h2>Backend Recommendations</h2>
+        <ul class="relay-list" data-relay-insight-recommended>
+          <li class="muted">No recommendations available yet.</li>
+        </ul>
+      </section>
+      <section class="relay-section">
+        <h2>Outbox Routing</h2>
+        <p class="muted" data-relay-outbox-summary>No outbox routing data yet.</p>
+        <ul class="relay-list" data-relay-insight-outbox>
+          <li class="muted">No active outbox relays yet.</li>
+        </ul>
+      </section>
+      <section class="relay-section" data-relay-edit-section hidden>
+        <h2>Edit Relay List</h2>
+        <small class="muted">Write relays are where you publish. Read relays are where replies and reactions may be delivered.</small>
+        <form class="settings-form" data-relay-preferences-form>
+          <label>Relay URL
+            <input type="text" name="relay" data-relay-preference-input placeholder="wss://relay.example.com">
+          </label>
+          <label>Usage
+            <select name="usage" data-relay-preference-usage>
+              <option value="any">Read + write</option>
+              <option value="write">Write only</option>
+              <option value="read">Read only</option>
+            </select>
+          </label>
+          <div class="toolbar dialog-actions">
+            <button type="button" data-relay-preference-add>Add relay</button>
+            <button type="button" data-relay-preference-fetch>Fetch relay list</button>
+            <button type="button" data-relay-preference-use-defaults>Use effective defaults</button>
+            <button type="button" data-relay-preference-use-recommended>Use recommendations</button>
           </div>
-          <div class="settings-slider-tree settings-mode-tree-stacked">
-            <div class="settings-mode-branch" aria-hidden="true"></div>
-            <div class="settings-mode-row-head">
-              <strong>Your Relay Preferences (NIP-65)</strong>
-            </div>
-            <div class="settings-mode-row-body">
-              <small class="muted">Write relays are your outbox publish targets. Read relays are where replies and reactions may be delivered.</small>
-              <p class="muted" data-relay-insight-status>Loading relay insight...</p>
-            </div>
+          <ul class="relay-list" data-relay-preferences-list>
+            <li class="muted">Add relay preferences here.</li>
+          </ul>
+          <div class="toolbar dialog-actions" data-relay-preferences-publish-actions hidden>
+            <button type="submit" data-relay-preferences-submit>Publish relay preferences</button>
           </div>
-          <div class="settings-slider-tree settings-mode-tree-stacked">
-            <div class="settings-mode-branch" aria-hidden="true"></div>
-            <div class="settings-mode-row-head">
-              <strong>Published</strong>
-            </div>
-            <div class="settings-mode-row-body">
-              <ul class="relay-list" data-relay-insight-published>
-                <li class="muted">No published relay preferences yet.</li>
-              </ul>
-            </div>
-          </div>
-          <div class="settings-slider-tree settings-mode-tree-stacked">
-            <div class="settings-mode-branch" aria-hidden="true"></div>
-            <div class="settings-mode-row-head">
-              <strong>Effective Defaults</strong>
-            </div>
-            <div class="settings-mode-row-body">
-              <ul class="relay-list" data-relay-insight-defaults>
-                <li class="muted">No effective defaults available yet.</li>
-              </ul>
-            </div>
-          </div>
-          <div class="settings-slider-tree settings-mode-tree-stacked">
-            <div class="settings-mode-branch" aria-hidden="true"></div>
-            <div class="settings-mode-row-head">
-              <strong>Discovered Relay Hints</strong>
-            </div>
-            <div class="settings-mode-row-body">
-              <ul class="relay-list" data-relay-insight-discovered>
-                <li class="muted">No discovered relay hints yet.</li>
-              </ul>
-            </div>
-          </div>
-          <div class="settings-slider-tree settings-mode-tree-stacked">
-            <div class="settings-mode-branch" aria-hidden="true"></div>
-            <div class="settings-mode-row-head">
-              <strong>Backend Recommendations</strong>
-            </div>
-            <div class="settings-mode-row-body">
-              <ul class="relay-list" data-relay-insight-recommended>
-                <li class="muted">No recommendations available yet.</li>
-              </ul>
-            </div>
-          </div>
-          <div class="settings-slider-tree settings-mode-tree-stacked">
-            <div class="settings-mode-branch" aria-hidden="true"></div>
-            <div class="settings-mode-row-head">
-              <strong>Active Outbox Relays</strong>
-            </div>
-            <div class="settings-mode-row-body">
-              <p class="muted" data-relay-outbox-summary>No outbox routing data yet.</p>
-              <ul class="relay-list" data-relay-insight-outbox>
-                <li class="muted">No active outbox relays yet.</li>
-              </ul>
-            </div>
-          </div>
-          <div class="settings-slider-tree settings-mode-tree-stacked" data-relay-edit-section hidden>
-            <div class="settings-mode-branch" aria-hidden="true"></div>
-            <div class="settings-mode-row-head">
-              <strong>Your Relay List</strong>
-            </div>
-            <div class="settings-mode-row-body">
-              <form class="settings-form" data-relay-preferences-form>
-                <label>Relay URL
-                  <input type="text" name="relay" data-relay-preference-input placeholder="wss://relay.example.com">
-                </label>
-                <label>Usage
-                  <select name="usage" data-relay-preference-usage>
-                    <option value="any">Read + write</option>
-                    <option value="write">Write only</option>
-                    <option value="read">Read only</option>
-                  </select>
-                </label>
-                <div class="toolbar dialog-actions">
-                  <button type="button" data-relay-preference-add>Add relay</button>
-                  <button type="button" data-relay-preference-fetch>Fetch relay list</button>
-                  <button type="button" data-relay-preference-use-defaults>Use effective defaults</button>
-                  <button type="button" data-relay-preference-use-recommended>Use recommendations</button>
-                </div>
-                <ul class="relay-list" data-relay-preferences-list>
-                  <li class="muted">Add relay preferences here.</li>
-                </ul>
-                <div class="toolbar dialog-actions" data-relay-preferences-publish-actions hidden>
-                  <button type="submit" data-relay-preferences-submit>Publish relay preferences</button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
-      </div>
+        </form>
+      </section>
     </div>
   </section>
 </section>

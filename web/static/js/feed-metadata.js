@@ -100,12 +100,12 @@ export async function fetchFeedNoteMetadataMaps(noteIDs, { viewerPubkey = "", so
     queryFn: async () => {
       const since = isTrendingSort(sort) ? trendingWindowStart(sort) : undefined;
       const localOpts = since ? { sinceCreatedAt: since } : {};
-      const [localReplies, localReactions, localZaps] = await Promise.all([
+      const [localReplies, localReactions] = await Promise.all([
         localReplyCounts(ids, localOpts).catch(() => new Map()),
         localReactionTotals(ids, localOpts).catch(() => new Map()),
-        localZapTotals(ids, localOpts).catch(() => new Map()),
       ]);
       if (powerSaverActive()) {
+        const localZaps = await localZapTotals(ids, localOpts).catch(() => new Map());
         return buildMetadataMaps(ids, localReplies, localReactions, localZaps);
       }
 
@@ -114,6 +114,7 @@ export async function fetchFeedNoteMetadataMaps(noteIDs, { viewerPubkey = "", so
         fetchReactionStats(ids, viewerPubkey).catch(() => ({})),
         fetchZapReceipts(ids).catch(() => []),
       ]);
+      const localZaps = await localZapTotals(ids, localOpts).catch(() => new Map());
       const remoteZapTotals = zapTotalsForEvents(ids, remoteZaps, localOpts);
 
       const replyCounts = {};

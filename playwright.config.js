@@ -22,17 +22,17 @@ export default defineConfig({
     },
     {
       name: "webkit-iphone",
-      testMatch: /(?:guest-(?:state-regressions|v2-documents)|thread-wot)\.spec\.js/,
+      testMatch: /(?:guest-(?:state-regressions|documents)|thread-wot)\.spec\.js/,
       use: { ...devices["iPhone 13"], browserName: "webkit" },
     },
     {
       name: "webkit-desktop",
-      testMatch: /guest-v2-documents\.spec\.js/,
+      testMatch: /guest-documents\.spec\.js/,
       use: { browserName: "webkit" },
     },
     {
       name: "chromium-no-js",
-      testMatch: /guest-v2-documents\.spec\.js/,
+      testMatch: /guest-documents\.spec\.js/,
       use: { browserName: "chromium", javaScriptEnabled: false },
     },
   ],

@@ -77,9 +77,6 @@ export function hydrateMediaGrid(wrap, items, {
   const grid = wrap.querySelector(":scope > .note-media-grid");
   if (!(grid instanceof HTMLElement)) return null;
   const singleItem = items.length === 1 ? items[0] : null;
-  if (singleItem?.type === "video") {
-    grid.classList.add("note-media-grid-single-video");
-  }
   const ratio = mediaGridItemAspectRatio(singleItem);
   if (ratio) applyImageAspectRatio(grid, ratio);
   bindMediaGrid(grid, items, { onOpen, stopPropagation });
@@ -100,9 +97,6 @@ export function createMediaGrid(items, {
   const grid = document.createElement(gridTag);
   const singleItem = items.length === 1 ? items[0] : null;
   grid.className = gridClass(items.length > MEDIA_GRID_LIMIT ? MEDIA_GRID_LIMIT : items.length);
-  if (singleItem?.type === "video") {
-    grid.classList.add("note-media-grid-single-video");
-  }
   const ratio = mediaGridItemAspectRatio(singleItem);
   if (ratio) applyImageAspectRatio(grid, ratio);
   const visibleItems = items.length > MEDIA_GRID_LIMIT
@@ -127,9 +121,6 @@ export function createMediaGrid(items, {
     const tile = document.createElement("span");
     tile.className = "note-media-tile note-media-video-tile";
     tile.setAttribute("aria-label", `Video ${mediaIndex + 1} of ${items.length}`);
-    if (singleItem?.type === "video") {
-      tile.classList.add("note-media-video-tile-single");
-    }
     tile.append(gridVideo(item.url));
     grid.append(tile);
   });

@@ -140,10 +140,6 @@ func buildSelected(root nostrx.Event, selected nostrx.Event, replies []nostrx.Ev
 		for _, ancestor := range path[:len(path)-2] {
 			view.HiddenAncestors = append(view.HiddenAncestors, leafNode(*ancestor))
 		}
-	} else if len(path) > 1 {
-		for _, ancestor := range path[:len(path)-1] {
-			view.HiddenAncestors = append(view.HiddenAncestors, leafNode(*ancestor))
-		}
 	}
 	view.HiddenNodeCount = countHiddenForFocus(view.Nodes, selectedNode, parentNode)
 	return view
@@ -222,6 +218,16 @@ func RootID(event nostrx.Event) string {
 	if rootID := ExplicitRootID(event); rootID != "" {
 		return rootID
 	}
+	if event.Kind == nostrx.KindComment {
+		// NIP-22 comments only use uppercase E for root; do not misinterpret
+		// lowercase e tags (parent/reply) with NIP-10 marker semantics.
+		for _, tag := range event.Tags {
+			if len(tag) >= 2 && tag[0] == "e" {
+				return NormalizeHexEventID(tag[1])
+			}
+		}
+		return ""
+	}
 	var firstE string
 	hasMarkedE := false
 	for _, tag := range event.Tags {
@@ -288,8 +294,7 @@ func maxNodeDepth(nodes []Node) int {
 func countDescendants(nodes []Node) int {
 	total := 0
 	for _, node := range nodes {
-		total++
-		total += countDescendants(node.Children)
+		total += 1 + node.ReplyCount
 	}
 	return total
 }

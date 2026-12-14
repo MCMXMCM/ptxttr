@@ -16,7 +16,6 @@ import {
   homeFeedLoadMoreHidden,
   isNewerThanFeedCursor,
   profilePageEventsToAppend,
-  profilePostsForRender,
   profileScrollTopAfterRender,
 } from "./feed-pagination.js";
 import { fetchReadDetail, fetchReadsPage } from "./reads-service.js";
@@ -82,12 +81,11 @@ import { applyThreadWoTToBundle, resolveThreadWoTMembership } from "./thread-wot
 import { pageDirectReplies, parentID, rootIDForEvent } from "./thread-tags.js";
 import { resolveThreadView } from "./thread-view.js";
 import { eventsByAuthors, getEvent, latestReplaceable, putEvents } from "./event-store.js";
-import { setAvatarImageSource } from "./avatar-cache.js";
+import { setAvatarImageSource } from "./render-utils.js";
 import { pageIsHidden, powerLimitedCount, powerSaverActive } from "./power-mode.js";
 import { relayNativeThreadMissingBundleAction } from "./thread-route-fallback.js";
 import { cachedThreadRoutePreviewState } from "./thread-preview-state.js";
 import { escapeHTML, trustedHTMLFragment } from "./render-utils.js";
-import { applyDestinationThreadTransition, applyDestinationProfileTransition, applyThreadTransitionNames, clearThreadTransition, currentThreadTransition, runNoteViewTransition } from "./note-transition.js";
 import {
   mergeProfileRelays,
   profileDisplayRelays,
@@ -188,27 +186,23 @@ function keyGridHTML(value) {
   return `<div class="profile-npub-grid" translate="no">${rows.join("")}</div>`;
 }
 
-function profileHeroMenuListHTML(pubkey) {
-  const pk = escapeHTML(pubkey);
-  return `
-    <span class="profile-follow-mute" data-profile-follow-mute>
-      <button type="button" role="menuitem" class="link-button profile-follow-toggle" data-follow-toggle data-pubkey="${pk}" aria-pressed="false">Follow</button>
-      <button type="button" role="menuitem" class="link-button profile-mute-toggle" data-mute-toggle data-pubkey="${pk}" aria-pressed="false" hidden>Mute</button>
-    </span>
-    <a role="menuitem" href="/" data-relay-aware>view feed</a>
-    <button type="button" role="menuitem" class="link-button" data-profile-tab="user-tab-identifiers">Identities</button>
-    <button type="button" role="menuitem" class="link-button" data-profile-hex-copy data-pubkey="${pk}">Copy hex pubkey</button>
-    <a role="menuitem" href="/profile/edit" class="link-button" data-own-profile-edit hidden>Edit profile</a>
-    <button type="button" role="menuitem" class="link-button" data-own-profile-logout data-logout data-logout-redirect="/login" hidden>Log out</button>
-  `;
-}
-
 function profileHeroOptionsHTML(pubkey) {
   const pk = escapeHTML(pubkey);
-  return `<details class="ascii-action-menu profile-hero-options-menu" data-profile-stats-menu data-profile-actions data-profile-pubkey="${pk}">
-    <summary class="profile-hero-options-trigger" data-ascii-action-menu-trigger="1" aria-haspopup="menu" aria-expanded="false" aria-label="Profile options">...</summary>
-    <span class="ascii-action-menu-list" role="menu">${profileHeroMenuListHTML(pubkey)}</span>
-  </details>`;
+  return `<div class="profile-hero-top-actions" data-profile-actions data-profile-pubkey="${pk}">
+    <a class="profile-follow-pill" data-follow-login href="/login" aria-label="Log in to follow">Follow</a>
+    <button type="button" class="profile-follow-toggle profile-follow-pill" hidden data-follow-toggle data-pubkey="${pk}" aria-pressed="false">Follow</button>
+    <details class="ascii-action-menu profile-hero-options-menu" data-profile-stats-menu>
+      <summary class="profile-hero-options-trigger" data-ascii-action-menu-trigger="1" aria-haspopup="menu" aria-expanded="false" aria-label="Profile options">...</summary>
+      <span class="ascii-action-menu-list" role="menu">
+        <button type="button" role="menuitem" class="link-button profile-mute-toggle" data-mute-toggle data-pubkey="${pk}" aria-pressed="false" hidden>Mute</button>
+        <a role="menuitem" href="/" data-relay-aware>view feed</a>
+        <button type="button" role="menuitem" class="link-button" data-profile-tab="user-tab-identifiers">Identities</button>
+        <button type="button" role="menuitem" class="link-button" data-profile-hex-copy data-pubkey="${pk}">Copy hex pubkey</button>
+        <a role="menuitem" href="/profile/edit" class="link-button" data-own-profile-edit hidden>Edit profile</a>
+        <button type="button" role="menuitem" class="link-button" data-own-profile-logout data-logout data-logout-redirect="/login" hidden>Log out</button>
+      </span>
+    </details>
+  </div>`;
 }
 function profileNpubBlockHTML(pubkey) {
   const npub = encodeNpub(pubkey);
@@ -223,7 +217,7 @@ function profileNip05HTML(nip05, pubkey) {
   const verified = escapeHTML(nip05);
   return `<p class="profile-nip05-line profile-hero-nip05" data-nip05-verify data-nip05="${verified}" data-pubkey="${pk}">
     <span class="profile-nip05-text">${verified}</span>
-    <button type="button" class="profile-nip05-status muted" data-nip05-status aria-label="NIP-5 verification status" aria-haspopup="dialog" aria-expanded="false" hidden>…</button>
+    <button type="button" class="profile-nip05-status muted" data-nip05-status aria-label="NIP-05 verification status" aria-haspopup="dialog" aria-expanded="false" hidden>…</button>
   </p>`;
 }
 
@@ -380,12 +374,19 @@ function applyRelayNativeReplyPage(displayBundle, cursor = "", cursorId = "") {
   return page;
 }
 
+export function threadHasOpenReply(root, selectedID) {
+  const column = activeThreadColumn(root);
+  return Boolean(column && selectedID && column.dataset.threadSelectedId === selectedID && column.querySelector(".thread-inline-reply"));
+}
+
 async function renderRelayNativeThread(root, state) {
   rememberVisibleNoteProfiles(root);
   const { displayBundle, profiles } = await displayBundleForRelayNativeThread(state);
   applyRelayNativeReplyPage(displayBundle);
   const referencedByID = state.referencedByID || (await hydrateReferencedEvents(displayBundle.events));
   state.referencedByID = referencedByID;
+  // Profile and reference enrichment may finish after the reader starts typing.
+  if (state !== relayNativeThreadState || threadHasOpenReply(root, displayBundle.selectedID)) return;
   renderThreadIntoShell(root, displayBundle, profiles, referencedByID);
   refreshAsciiSync(root);
 }
@@ -717,6 +718,7 @@ async function renderServerThreadHydrateFallback(root, pathNoteID, isCurrent) {
     const html = await response.text();
     if (!isThreadHydrateComplete(html, selectedID)) return false;
     if (typeof isCurrent === "function" && !isCurrent()) return false;
+    if (threadHasOpenReply(root, selectedID)) return true;
     relayNativeThreadState = null;
     replaceRouteOutletHTML(root, html);
     updateSessionLinks();
@@ -829,6 +831,7 @@ function renderCachedSelectedThreadNote(root, event, parentEvent = null) {
   const preview = cachedThreadRoutePreviewState(event, parentEvent);
   if (!preview.rendered) return preview;
   const { selectedID, rootID, isReply } = preview;
+  if (threadHasOpenReply(root, selectedID)) return preview;
   const column = activeThreadColumn(root);
   if (column) {
     column.dataset.threadSelectedId = selectedID;
@@ -861,7 +864,6 @@ function renderCachedSelectedThreadNote(root, event, parentEvent = null) {
     refreshAsciiSync(focus);
     initViewMore(focus);
     wireAvatarImageFallbacks(focus);
-    applyDestinationThreadTransition(root, selectedID);
     return preview;
   }
   const section = document.createElement("section");
@@ -891,7 +893,6 @@ function renderCachedSelectedThreadNote(root, event, parentEvent = null) {
     isFocused: true,
     extraClass: isReply ? "thread-focus-selected" : "",
   });
-  applyThreadTransitionNames(selectedShell, selectedID);
   section.append(selectedShell);
   focus.replaceWith(section);
   const replies = root.querySelector("#thread-replies");
@@ -906,7 +907,6 @@ function renderCachedSelectedThreadNote(root, event, parentEvent = null) {
   refreshAsciiSync(section);
   initViewMore(section);
   wireAvatarImageFallbacks(section);
-  applyDestinationThreadTransition(root, selectedID);
   return preview;
 }
 
@@ -1031,15 +1031,6 @@ function applyProfileHero(root, profile) {
   if (!(header instanceof HTMLElement)) return;
   const pk = normalizePubkey(profile.pubkey);
   applyProfileIdentity(root, profile);
-  header.querySelectorAll("[data-profile-actions]").forEach((node) => {
-    if (!(node instanceof HTMLElement)) return;
-    node.dataset.profileActions = "";
-    node.dataset.profilePubkey = pk;
-    const menuList = node.querySelector(".ascii-action-menu-list");
-    if (menuList instanceof HTMLElement && !node.querySelector("[data-follow-toggle]")) {
-      menuList.innerHTML = profileHeroMenuListHTML(pk);
-    }
-  });
   header.querySelectorAll(".profile-npub-block--skeleton, [data-profile-npub-copy]").forEach((node) => {
     if (!(node instanceof HTMLElement)) return;
     if (node.classList.contains("profile-npub-block--skeleton") || !node.dataset.npub) {
@@ -1697,53 +1688,9 @@ function configureProfileLoadMore(root, notes) {
 }
 
 async function renderProfilePostsFeed(root, postsFeed, state, emptyText = "No posts yet.") {
-  const transition = currentThreadTransition();
-  const selectedID = transition?.selectedNoteID || "";
-  const visiblePosts = profilePostsForRender(state.posts);
-  const carried = selectedID
-    ? postsFeed.querySelector(`.ptxt-carried-profile-note#note-${selectedID}, .ptxt-carried-thread-note#note-${selectedID}`)
-    : null;
-
+  const visiblePosts = Array.isArray(state.posts) ? state.posts.slice(0, PROFILE_PAGE_SIZE) : [];
   postsFeed.dataset.relayNativeProfile = "1";
   dismissProfilePostsLoader(root);
-
-  if (carried instanceof HTMLElement && selectedID) {
-    const matchedEvent = visiblePosts.find((event) => String(event?.id || "").toLowerCase() === selectedID);
-    if (matchedEvent) {
-      const pk = normalizePubkey(matchedEvent.pubkey);
-      const profile = state.profiles[pk] || parseProfile(pk, null);
-      applyThreadTransitionNames(carried, selectedID);
-      const feedNote = createNoteArticleFromThreadShell(carried, matchedEvent, profile, {
-        referencedByID: state.referencedByID,
-        profilesByPubkey: state.profiles,
-      });
-      applyThreadTransitionNames(feedNote, selectedID);
-      const otherPosts = visiblePosts.filter((event) => String(event?.id || "").toLowerCase() !== selectedID);
-      await runNoteViewTransition(transition, () => {
-        carried.replaceWith(feedNote);
-        if (otherPosts.length) {
-          appendNoteFeed(postsFeed, otherPosts, state.profiles, {
-            referencedByID: state.referencedByID,
-          });
-        } else if (!postsFeed.querySelector(".note[id^='note-']")) {
-          const empty = document.createElement("p");
-          empty.className = "muted";
-          empty.textContent = emptyText;
-          postsFeed.append(empty);
-        }
-      });
-      applyDestinationProfileTransition(root, selectedID);
-      clearThreadTransition(selectedID);
-      return;
-    }
-
-    await runNoteViewTransition(transition, () => {
-      carried.classList.add("ptxt-note-removing");
-      carried.remove();
-    });
-    clearThreadTransition(selectedID);
-  }
-
   renderNoteFeed(postsFeed, visiblePosts, state.profiles, {
     emptyText,
     referencedByID: state.referencedByID,
@@ -3181,7 +3128,8 @@ export async function hydrateThreadRoute(root = document, options = {}) {
     ? options.preferredRelays
     : [];
 
-  if (serverThreadHydrateMatchesRoute(root, pathNoteID)) {
+  const hasServerPreview = serverThreadHydrateMatchesRoute(root, pathNoteID);
+  if (hasServerPreview && !options.preferRelayThread) {
     initThreadPage();
     return;
   }
@@ -3189,7 +3137,9 @@ export async function hydrateThreadRoute(root = document, options = {}) {
   // Paint a store-backed server preview immediately while relay-native reads
   // continue. Starting the live selected-note fetch before IndexedDB preview
   // lookup avoids serial cache/relay latency on a first-ever thread visit.
-  await renderServerThreadHydrateFallback(root, pathNoteID, threadRouteStillCurrent).catch(() => false);
+  if (!hasServerPreview) {
+    await renderServerThreadHydrateFallback(root, pathNoteID, threadRouteStillCurrent).catch(() => false);
+  }
   if (!threadRouteStillCurrent()) return;
   const livePreviewPromise = renderLiveThreadRoutePreview(root, pathNoteID, {
     preferredRelays,
@@ -3377,8 +3327,6 @@ export async function hydrateClientRoute(route, root = document, options = {}) {
   const {
     forceRefresh = false,
     preserveExistingNotes = false,
-    previewAlreadyRendered = false,
-    preferredRelays = [],
   } = options;
   if (route === "feed") {
     return hydrateFeedRoute(root, {
@@ -3387,7 +3335,7 @@ export async function hydrateClientRoute(route, root = document, options = {}) {
       preserveExistingNotes,
     });
   }
-  if (route === "thread") return hydrateThreadRoute(root, { previewAlreadyRendered, preferredRelays });
+  if (route === "thread") return hydrateThreadRoute(root, options);
   if (route === "read") return hydrateReadRoute(root);
   if (route === "bookmarks") return hydrateBookmarksRoute(root);
   if (route === "notifications") return hydrateNotificationsRoute(root);

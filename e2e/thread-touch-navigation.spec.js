@@ -557,7 +557,7 @@ test.describe("thread touch navigation", () => {
 
     const replyCard = page.locator(`#thread-replies #note-${replyID}, .thread-replies #note-${replyID}`).first();
     await expect(replyCard).toBeVisible({ timeout: 30_000 });
-    await replyCard.getByText("trusted reply").tap();
+    await replyCard.getByText("trusted reply").filter({ visible: true }).first().tap();
 
     await expect(page).toHaveURL(new RegExp(`/thread/${rootID}\\?selected=${replyID}(&wot=0)?#note-${replyID}$`), {
       timeout: 5_000,
@@ -589,7 +589,7 @@ test.describe("thread touch navigation", () => {
       }
       await route.continue();
     });
-    await replyCard.getByText("trusted reply").tap();
+    await replyCard.getByText("trusted reply").filter({ visible: true }).first().tap();
 
     await expect(page).toHaveURL(new RegExp(`/thread/${rootID}\\?selected=${replyID}(&wot=0)?#note-${replyID}$`), {
       timeout: 1_000,

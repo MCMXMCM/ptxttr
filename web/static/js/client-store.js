@@ -12,7 +12,6 @@ export const STORE_FEED_PAGES = "feed_pages";
 export const STORE_THREAD_BUNDLES = "thread_bundles";
 export const STORE_METADATA = "metadata";
 export const STORE_FRESHNESS = "freshness";
-export const STORE_AVATARS = "avatars";
 const OPEN_DB_TIMEOUT_MS = 3000;
 const OPEN_DB_RETRY_BACKOFF_MS = 3_000;
 
@@ -148,10 +147,6 @@ export function migrateClientDB(db, upgradeTx = null) {
   createStore(db, upgradeTx, STORE_FRESHNESS, { keyPath: "key" }, [
     ["scope", "scope"],
     ["updated_at", "updated_at"],
-  ]);
-  createStore(db, upgradeTx, STORE_AVATARS, { keyPath: "url" }, [
-    ["saved_at", "saved_at"],
-    ["last_used_at", "last_used_at"],
   ]);
 }
 

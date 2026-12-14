@@ -5,12 +5,16 @@ import (
 	"log/slog"
 	"time"
 
+	"ptxt-nstr/internal/nostrx"
 	"ptxt-nstr/internal/store"
 )
 
 const (
 	knownViewerHydrationFailBackoff    = 45 * time.Second
 	knownViewerHydrationSuccessBackoff = 30 * time.Second
+	defaultViewerCrawlerAuthorLimit    = 80
+	defaultViewerCrawlerGraphLimit     = 80
+	viewerCrawlerRelayHintLimit        = 80
 )
 
 func (s *Server) runViewerCrawler() {
@@ -40,7 +44,7 @@ func (s *Server) crawlViewerTick() {
 	if batchSize <= 0 {
 		batchSize = 8
 	}
-	maxFail := s.cfg.SeedContactMaxFailCount
+	maxFail := s.cfg.ViewerCrawlerMaxFailCount
 	if maxFail <= 0 {
 		maxFail = 12
 	}
@@ -55,20 +59,17 @@ func (s *Server) crawlViewerTick() {
 		return
 	}
 
-	graphLimit := s.cfg.ViewerCrawlerFollowEnqueuePerTick
-	if graphLimit <= 0 {
-		graphLimit = 80
-	}
-	timeout := seedCrawlerPerTickTimeout(s.cfg.RequestTimeout, len(targets)*(graphLimit+1))
+	graphLimit := defaultViewerCrawlerGraphLimit
+	timeout := viewerCrawlerPerTickTimeout(s.cfg.RequestTimeout, len(targets)*(graphLimit+1))
 	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
 
-	fetchLimit := s.cfg.SeedCrawlerFetchLimit
+	fetchLimit := s.cfg.ViewerCrawlerFetchLimit
 	if fetchLimit <= 0 {
 		fetchLimit = 60
 	}
 	var noteSince int64
-	if lb := s.cfg.SeedCrawlerAuthorNoteLookback; lb > 0 {
+	if lb := s.cfg.ViewerCrawlerAuthorNoteLookback; lb > 0 {
 		noteSince = time.Now().Add(-lb).Unix()
 	}
 	replyWarmLimit := s.cfg.ViewerCrawlerReplyWarmLimit
@@ -120,7 +121,7 @@ func (s *Server) crawlViewerTick() {
 			s.metrics.Add("crawler.viewer.refresh_error", 1)
 			continue
 		}
-		selectedDirectOwners := rotateHotFeedAuthors(directOwners, graphLimit, s.viewerGraphCursor.Add(1))
+		selectedDirectOwners := rotateViewerCrawlerAuthors(directOwners, graphLimit, s.viewerGraphCursor.Add(1))
 		for _, author := range selectedDirectOwners {
 			if ctx.Err() != nil {
 				break
@@ -133,7 +134,7 @@ func (s *Server) crawlViewerTick() {
 		if s.store.ShouldRefresh(ctx, "viewer_graph_meta_d2", viewer, degreeTwoMetadataTTL) {
 			if owners, err := s.viewerCrawlerAuthors(ctx, viewer, 2, false); err == nil {
 				degreeTwoOwners = excludingStrings(owners, directOwners)
-				selected := rotateHotFeedAuthors(degreeTwoOwners, graphLimit, s.viewerGraphCursor.Add(1))
+				selected := rotateViewerCrawlerAuthors(degreeTwoOwners, graphLimit, s.viewerGraphCursor.Add(1))
 				for _, author := range selected {
 					if ctx.Err() != nil {
 						break
@@ -148,7 +149,7 @@ func (s *Server) crawlViewerTick() {
 		if s.store.ShouldRefresh(ctx, "viewer_graph_meta_d3", viewer, degreeThreeMetadataTTL) {
 			if owners, err := s.viewerCrawlerAuthors(ctx, viewer, store.MaxDepth, false); err == nil {
 				shallower, _ := s.viewerCrawlerAuthors(ctx, viewer, 2, false)
-				selected := rotateHotFeedAuthors(excludingStrings(owners, shallower), graphLimit, s.viewerGraphCursor.Add(1))
+				selected := rotateViewerCrawlerAuthors(excludingStrings(owners, shallower), graphLimit, s.viewerGraphCursor.Add(1))
 				for _, author := range selected {
 					if ctx.Err() != nil {
 						break
@@ -162,12 +163,12 @@ func (s *Server) crawlViewerTick() {
 		s.metrics.Add("crawler.viewer.graph_authors", int64(metadataRefreshes))
 
 		noteAuthors = uniqueNonEmptyStrings(noteAuthors)
-		authorLimit := hotFeedAuthorLimit(s.cfg.HotFeedCrawlerAuthorLimit)
-		selectedAuthors := rotateHotFeedAuthors(noteAuthors, authorLimit, s.viewerNoteCursor.Add(1))
+		authorLimit := defaultViewerCrawlerAuthorLimit
+		selectedAuthors := rotateViewerCrawlerAuthors(noteAuthors, authorLimit, s.viewerNoteCursor.Add(1))
 		s.metrics.Add("crawler.viewer.cohort_authors", int64(len(noteAuthors)))
 		s.metrics.Add("crawler.viewer.note_authors", int64(len(selectedAuthors)))
 
-		s.refreshHotFeedRelayHints(ctx, selectedAuthors, nil)
+		s.refreshViewerCrawlerRelayHints(ctx, selectedAuthors, nil)
 		relays := s.filterCrawlerRelays(s.outboxSeedRelays(ctx, viewer, selectedAuthors, nil))
 		if len(relays) == 0 {
 			relays = s.crawlRelays(nil)
@@ -214,7 +215,7 @@ func (s *Server) crawlViewerReduced(ctx context.Context, viewer string, fetchLim
 		_ = s.store.MarkHydrationAttempt(ctx, store.EntityTypeKnownViewer, viewer, false, knownViewerHydrationFailBackoff)
 		return
 	}
-	authors = rotateHotFeedAuthors(authors, hotFeedAuthorLimit(s.cfg.HotFeedCrawlerAuthorLimit), s.viewerNoteCursor.Add(1))
+	authors = rotateViewerCrawlerAuthors(authors, defaultViewerCrawlerAuthorLimit, s.viewerNoteCursor.Add(1))
 	relays := s.filterCrawlerRelays(s.outboxSeedRelays(ctx, viewer, authors, nil))
 	if len(relays) == 0 {
 		relays = s.crawlRelays(nil)
@@ -279,4 +280,71 @@ func (s *Server) touchKnownViewer(ctx context.Context, pubkey string) {
 		max = 512
 	}
 	_ = s.store.TrimKnownViewers(ctx, max)
+}
+
+const (
+	viewerCrawlerTickTimeoutFloor       = 2 * time.Minute
+	viewerCrawlerPerAuthorTimeoutBudget = 12 * time.Second
+	viewerCrawlerTickTimeoutMax         = 10 * time.Minute
+)
+
+// viewerCrawlerPerTickTimeout returns a context budget for each viewer crawl tick.
+// It is floored so viewer hydration is not cut off by the short HTTP
+// request timeout used for interactive requests. When authorCount > 0, extra
+// time is added so a full batch can run refreshAuthor + sync + refreshRecent
+// per author without the tick context expiring mid-loop.
+func viewerCrawlerPerTickTimeout(relayTimeout time.Duration, authorCount int) time.Duration {
+	base := requestTimeout(relayTimeout)
+	if base < viewerCrawlerTickTimeoutFloor {
+		base = viewerCrawlerTickTimeoutFloor
+	}
+	if authorCount > 0 {
+		add := time.Duration(authorCount) * viewerCrawlerPerAuthorTimeoutBudget
+		base += add
+	}
+	if base > viewerCrawlerTickTimeoutMax {
+		return viewerCrawlerTickTimeoutMax
+	}
+	return base
+}
+
+func rotateViewerCrawlerAuthors(authors []string, limit int, cursor uint64) []string {
+	if len(authors) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = defaultViewerCrawlerAuthorLimit
+	}
+	if len(authors) <= limit {
+		return append([]string(nil), authors...)
+	}
+	start := int((cursor * uint64(limit)) % uint64(len(authors)))
+	out := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		out = append(out, authors[(start+i)%len(authors)])
+	}
+	return out
+}
+
+func (s *Server) refreshViewerCrawlerRelayHints(ctx context.Context, authors []string, baseRelays []string) int {
+	if s == nil || s.store == nil || s.nostr == nil {
+		return 0
+	}
+	authors = limitedStrings(uniqueNonEmptyStrings(authors), viewerCrawlerRelayHintLimit)
+	if len(authors) == 0 {
+		return 0
+	}
+	relays := s.filterCrawlerRelays(s.mergeCrawlRelayTiers(baseRelays))
+	if len(relays) == 0 {
+		return 0
+	}
+	result := s.refreshCached(ctx, "viewer_crawler_relay_hints", authorsCacheKey(authors), 5*time.Minute, relays, nostrx.Query{
+		Authors: authors,
+		Kinds:   []int{nostrx.KindRelayListMetadata},
+		Limit:   max(20, len(authors)*2),
+	})
+	if result > 0 {
+		s.metrics.Add("crawler.viewer.relay_hints", int64(result))
+	}
+	return result
 }

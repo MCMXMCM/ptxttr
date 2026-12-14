@@ -3,6 +3,7 @@ import {
   homeFeedSessionChanged,
   hydrateClientRoute,
   renderCachedThreadRoutePreview,
+  threadHasOpenReply,
 } from "../client-render.js";
 import { relayHintsFromNoteElement } from "../dom-relay-hints.js";
 import { initFeedLoadMore } from "../feed.js";
@@ -25,26 +26,19 @@ import {
 import { clearLegacyRouteRecords } from "../client-store.js";
 import { putEvents } from "../event-store.js";
 import { applyCarriedNoteExpansion } from "../note-expansion.js";
-import {
-  applyDestinationThreadTransition,
-  clearThreadTransition,
-  prepareThreadFocusTransition,
-  prepareThreadTransition,
-  runNoteViewTransition,
-} from "../note-transition.js";
 import { rememberProfiles } from "../profile-memory-cache.js";
 import { rememberProfileRoutePreviewFromLink } from "../profile-route-preview.js";
 import { bindProfileStatLinks } from "../profile-tabs.js";
 import { bindProfileLazyTabs, syncRoutePolling } from "../route-polling.js";
 import { clearThreadWarmCache } from "../thread-graph.js";
 import { initRelaysPage } from "../relays.js";
-import { fetchWithSession, normalizedPubkey, normalizeRelayURL, shortPubkey, updateRelayAwareLinks, updateSessionLinks } from "../session.js";
+import { fetchWithSession, normalizedPubkey, normalizeRelayURL, shortPubkey, stripViewerPrefSearchParams, updateRelayAwareLinks, updateSessionLinks } from "../session.js";
 import { replaceRouteOutletHTML, routeOutletElement, routeScrollTop, scrollRouteToTop, setRouteScrollTop } from "../shell-swap.js";
-import { initThreadPage, teardownThreadTreeConnector } from "../thread.js";
+import { bindThreadInteractions, initThreadPage, teardownThreadTreeConnector } from "../thread.js";
 import { initThreadIntentWarm } from "../thread-intent-warm.js";
 import { threadParentSkeletonMarkup } from "../shell.js";
 import { parentID, rootIDForEvent } from "../thread-tags.js";
-import { appBootstrap } from "./bootstrap.js";
+import { appBootstrap, appFeatures } from "./bootstrap.js";
 import { shouldHydrateClientRoute } from "./route-hydration-policy.js";
 import { renderShellForRoute } from "./route-shells.js";
 import { setCurrentRoute, nextRouteRefreshToken } from "../navigation-route-state.js";
@@ -336,7 +330,9 @@ function syncPreservedShellChromeFromURL(root, url) {
   if (!root || !url) return;
   const q = url.searchParams.get("q") || "";
   root.querySelectorAll('input[name="q"]').forEach((input) => {
-    if (input instanceof HTMLInputElement && input.value !== q) input.value = q;
+    if (!(input instanceof HTMLInputElement) || input.value !== input.defaultValue) return;
+    input.defaultValue = q;
+    input.value = q;
   });
 }
 
@@ -345,7 +341,7 @@ function routeHref(url) {
 }
 
 function syncDocumentTitleForRoute(route) {
-  // Full guest-v2 navigations receive the server document title naturally.
+  // Full guest navigations receive the server document title naturally.
   // The legacy same-document router preserves <head>, so explicitly repair
   // the profile title after swapping the route outlet.
   if (route === "profile") document.title = "User | Plain Text Nostr";
@@ -455,7 +451,6 @@ function beginThreadTelemetry(route, url) {
   }
   const loader = main?.querySelector?.('[data-retro-loader-type="thread"]');
   const id = makeThreadTelemetryID();
-  let closed = false;
   let highestPercent = 4;
   let source = null;
   if (loader instanceof Element) {
@@ -506,7 +501,6 @@ function beginThreadTelemetry(route, url) {
   return {
     id,
     close() {
-      closed = true;
       window.setTimeout(() => source?.close?.(), 750);
     },
   };
@@ -676,19 +670,19 @@ async function renderServerRouteIfAvailable(route, url, { force = false, preferr
     return false;
   }
   if (routeStorageHref(currentURL()) !== routeStorageHref(url)) return false;
+  if (route === "thread" && threadHasOpenReply(main, threadPathNoteID(url.toString()))) return true;
+  const pubkey = route === "profile" ? pubkeyFromProfilePath(url.pathname) : "";
+  const oldProfile = pubkey && main.querySelector("[data-profile-shell]");
+  const knownHeader = oldProfile && oldProfile.dataset.profilePubkey === pubkey
+    ? oldProfile.querySelector("#user-header") : null;
   replaceRouteOutletPreservingProfiles(html);
+  if (knownHeader) mergeKnownProfileIdentity(main.querySelector("#user-header"), knownHeader, pubkey);
   return true;
 }
 
 function rehydrateRouteChrome(route, url, root) {
   syncPreservedShellChromeFromURL(root, url);
   if (route === "profile") {
-    root.querySelectorAll("[data-profile-tab]").forEach((el) => {
-      delete el.dataset.bound;
-    });
-    root.querySelectorAll(".profile-stats-menu-trigger").forEach((el) => {
-      delete el.dataset.boundStatsMenu;
-    });
     bindProfileStatLinks();
     bindProfileLazyTabs(url, root);
   }
@@ -959,18 +953,6 @@ async function navigateDocumentRoute(href, { sourceLink = null, sourceCard = nul
     telemetryID: telemetry.id,
   });
   telemetry.close();
-  // Guest profiles use the canonical server document as their authoritative
-  // data source, but its assembly must not block the locally renderable shell.
-  // If that fetch fails, hand control back to the caller for a normal browser
-  // navigation so an error response cannot leave a terminal profile skeleton.
-  if (
-    route === "profile" &&
-    !serverRendered &&
-    !normalizedPubkey() &&
-    !relayNativeRouteOverrideEnabled()
-  ) {
-    return false;
-  }
   return hydrateDocumentRoute({
     shellAlreadyRendered: true,
     serverRendered,
@@ -989,8 +971,6 @@ function renderFeedToThreadPreview(href, sourceCard) {
   selected?.classList?.add?.("ptxt-carried-thread-note");
   main?.querySelector?.("#thread-summary")?.replaceChildren();
   main?.querySelector?.("#thread-tree-view")?.replaceChildren();
-  const participants = main?.querySelector?.('[data-thread-fragment="participants"]');
-  if (participants instanceof HTMLElement) participants.hidden = true;
   return true;
 }
 
@@ -1005,7 +985,11 @@ function sameDocumentRouteHref(link) {
     return "";
   }
   if (url.origin !== window.location.origin) return "";
-  return routeKind(url.pathname)
+  // Settings, login and information pages use their canonical server document.
+  const destination = routeKind(url.pathname);
+  const current = routeKind(window.location.pathname);
+  if (destination === "stub" || destination === "relays" || current === "stub" || current === "relays") return "";
+  return destination
     ? `${url.pathname}${url.search}${url.hash}`
     : "";
 }
@@ -1019,8 +1003,7 @@ function routeKindFromHref(href) {
 }
 
 function authoritativeGuestDocument(href) {
-	if (normalizedPubkey() || relayNativeRouteOverrideEnabled()) return false;
-	if (!document.body?.dataset?.guestV2) return false;
+	if (appFeatures().desktopShell || normalizedPubkey() || relayNativeRouteOverrideEnabled()) return false;
 	const next = routeKindFromHref(href);
 	return next === "thread" || next === "profile" || next === "feed";
 }
@@ -1116,7 +1099,6 @@ function renderOptimisticThreadFocus(href, sourceCard = null) {
   renderOptimisticThreadReplies(sourceCard, selectedID, previousFocused);
   refreshAsciiSync(focus);
   refreshAsciiSync(main.querySelector("#thread-replies"));
-  applyDestinationThreadTransition(main, selectedID);
   initViewMore(focus);
   initViewMore(main.querySelector("#thread-replies"));
   wireAvatarImageFallbacks(focus);
@@ -1214,20 +1196,7 @@ function renderOptimisticThreadReplies(sourceCard, selectedID, previousFocused =
   });
 }
 
-async function navigateThreadCardWithTransition(href, card, navigate) {
-  const sourceRoute = routeKind(window.location.pathname);
-  const transition = sourceRoute === "thread"
-    ? prepareThreadFocusTransition(card, href, main)
-    : prepareThreadTransition(card, href);
-  const selectedID = threadPathNoteID(href);
-  try {
-    return await runNoteViewTransition(transition, navigate, { awaitUpdate: false });
-  } finally {
-    if (transition) clearThreadTransition(selectedID);
-  }
-}
-
-function activateRouteCardTarget(target, event) {
+export function activateRouteCardTarget(target, event) {
   if (!(target instanceof Element)) return false;
   const referenced = target.closest(routeCardReferenceSelector);
   const card = referenced || target.closest(routeCardSelector);
@@ -1258,11 +1227,7 @@ function activateRouteCardTarget(target, event) {
   event.stopImmediatePropagation();
   if (routeKind(window.location.pathname) === "thread") {
     const sourceCard = card instanceof HTMLElement ? card : null;
-    void navigateThreadCardWithTransition(
-      href,
-      sourceCard,
-      () => navigateThreadFocusFromServer(href, sourceCard),
-    ).then((handled) => {
+    void navigateThreadFocusFromServer(href, sourceCard).then((handled) => {
       if (!handled) window.location.assign(withRelays(href));
     }).catch(() => {
       window.location.assign(withRelays(href));
@@ -1276,11 +1241,7 @@ function activateRouteCardTarget(target, event) {
       return true;
     }
     const sourceCard = card instanceof HTMLElement ? card : null;
-    void navigateThreadCardWithTransition(
-      href,
-      sourceCard,
-      () => navigateDocumentRoute(withRelays(href), { sourceCard }),
-    ).then((handled) => {
+    void navigateDocumentRoute(withRelays(href), { sourceCard }).then((handled) => {
       if (!handled) window.location.assign(withRelays(href));
     }).catch(() => {
       window.location.assign(withRelays(href));
@@ -1333,11 +1294,7 @@ function initDocumentLifecycle(hydrateRoute) {
           event.preventDefault();
           saveCurrentRouteScroll(sourceCard);
           storeThreadPreviewHandoff(cardHref, sourceCard);
-          void navigateThreadCardWithTransition(
-            cardHref,
-            sourceCard,
-            () => navigateThreadFocusFromServer(cardHref, sourceCard),
-          ).then((handled) => {
+          void navigateThreadFocusFromServer(cardHref, sourceCard).then((handled) => {
             if (!handled) window.location.assign(withRelays(cardHref));
           }).catch(() => {
             window.location.assign(withRelays(cardHref));
@@ -1363,14 +1320,10 @@ function initDocumentLifecycle(hydrateRoute) {
           storeThreadPreviewHandoff(cardHref, sourceCard);
         }
         const sourceNote = sourceCard instanceof HTMLElement ? sourceCard : null;
-        const navigate = () => navigateDocumentRoute(withRelays(routeHref), {
+        void navigateDocumentRoute(withRelays(routeHref), {
           sourceLink: link,
           sourceCard: sourceNote,
-        });
-        const work = routeKindFromHref(routeHref) === "thread" && sourceNote
-          ? navigateThreadCardWithTransition(routeHref, sourceNote, navigate)
-          : navigate();
-        void work.then((handled) => {
+        }).then((handled) => {
           if (!handled) window.location.assign(withRelays(routeHref));
         }).catch(() => {
           window.location.assign(withRelays(routeHref));
@@ -1475,6 +1428,12 @@ function initDocumentLifecycle(hydrateRoute) {
     const nextViewerPubkey = normalizedPubkey(event?.detail);
     if (nextViewerPubkey === routeViewerPubkey) return;
     routeViewerPubkey = nextViewerPubkey;
+    if (authoritativeGuestDocument(window.location.href)) {
+      const url = currentURL();
+      stripViewerPrefSearchParams(url);
+      window.location.replace(url.href);
+      return;
+    }
     refreshCurrentRoute();
   });
   for (const evt of ["ptxt:relays", "ptxt:web-of-trust-changed", "ptxt:viewer-prefs-changed"]) {
@@ -1517,6 +1476,7 @@ async function hydrateDocumentRoute(options = {}) {
   telemetry.close();
 
   if (route === "relays") initRelaysPage(main);
+  if (url.pathname === "/settings") void import("../multi-account.js");
   if (route === "stub" && url.pathname === "/login") initLoginPage(main);
   if (route === "feed") {
     const headingNode = main.querySelector("[data-feed-heading]");
@@ -1547,6 +1507,7 @@ async function hydrateDocumentRoute(options = {}) {
     await hydrateClientRoute(route, main, {
       forceRefresh: options.forceRefresh === true || initialFeedSessionChanged,
       preserveExistingNotes: route === "feed" && options.initialDocumentLoad === true,
+      preferRelayThread: relayNativeOverride,
       previewAlreadyRendered: previewHandoff.previewAlreadyRendered,
       preferredRelays: previewHandoff.preferredRelays,
       refreshToken: nextRouteRefreshToken(route, url),
@@ -1580,9 +1541,7 @@ async function hydrateDocumentRoute(options = {}) {
     threadPartialUpgradeGeneration += 1;
     teardownThreadTreeConnector();
   }
-  syncRoutePolling(route, url, main, {
-    initialDocumentLoad: options.initialDocumentLoad === true,
-  });
+  syncRoutePolling(route, url, main);
   document.dispatchEvent(new CustomEvent("page:load", {
     detail: {
       page: route,
@@ -1601,6 +1560,7 @@ export function initDocumentRouter() {
   void unregisterAppShellServiceWorker();
   initDocumentLifecycle(hydrateDocumentRoute);
   initThreadIntentWarm(document);
+  if (main.querySelector("#thread-focus")) bindThreadInteractions();
   void hydrateDocumentRoute({ initialDocumentLoad: true }).catch((error) => {
     console.error("Document route hydration failed", error);
   });

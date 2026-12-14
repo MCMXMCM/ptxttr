@@ -40,19 +40,22 @@ func TestFetchFromUsesNegentropyAndPersistsMissingEvents(t *testing.T) {
 	cache := &mockFetchNegentropyCache{local: []fnostr.Event{localExt}}
 	client := NewClient(nil, 2*time.Second)
 	client.SetNegentropyCache(cache)
-	negFilter, err := NegentropyFilterFromQuery(Query{Kinds: []int{KindTextNote}, Limit: 10})
+	negFilter, err := NegentropyFilterFromQuery(Query{IDs: []string{local.ID, remote.ID}, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n, err := cache.NegentropyLocalMatchCount(context.Background(), negFilter); err != nil || n != 1 {
 		t.Fatalf("local count = %d err = %v filter = %#v", n, err, negFilter)
 	}
+	if client.negentropyPrefetch(context.Background(), fnostr.Filter{Kinds: []fnostr.Kind{1}, Limit: 10}) {
+		t.Fatal("unbounded remote set for limited request")
+	}
 	if !client.negentropyPrefetch(context.Background(), negFilter) {
 		t.Fatal("expected negentropy prefetch to be eligible")
 	}
 
 	events, err := client.FetchFrom(context.Background(), []string{wsURL(relay.URL)}, Query{
-		Kinds: []int{KindTextNote},
+		IDs:   []string{local.ID, remote.ID},
 		Limit: 10,
 	})
 	if err != nil {
@@ -94,7 +97,7 @@ func TestFetchFromFallsBackWhenNegentropyPublishFails(t *testing.T) {
 	}
 	client := NewClient(nil, 2*time.Second)
 	client.SetNegentropyCache(cache)
-	negFilter, err := NegentropyFilterFromQuery(Query{Kinds: []int{KindTextNote}, Limit: 10})
+	negFilter, err := NegentropyFilterFromQuery(Query{IDs: []string{local.ID, remote.ID}, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +109,7 @@ func TestFetchFromFallsBackWhenNegentropyPublishFails(t *testing.T) {
 	}
 
 	events, err := client.FetchFrom(context.Background(), []string{wsURL(relay.URL)}, Query{
-		Kinds: []int{KindTextNote},
+		IDs:   []string{local.ID, remote.ID},
 		Limit: 10,
 	})
 	if err != nil {

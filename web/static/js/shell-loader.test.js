@@ -119,7 +119,7 @@ describe("retro loader shell markup", () => {
   });
 
   it("renders search mode controls in the static right rail", () => {
-    const markup = staticRightRail("alice", { mode: "users", trending: false });
+    const markup = staticRightRail("alice", { mode: "users" });
     assert.match(markup, /<strong class="search-mode-option is-active">User search<\/strong>/);
     assert.match(markup, /href="\/search\?q=alice&mode=notes"/);
     assert.match(markup, /placeholder="Search users"/);

@@ -2,10 +2,7 @@
 {{template "document_start" .}}
 <div>
   {{template "bookmarks_main" .}}
-  {{template "right_rail_static" .}}
 </div>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/feed.js"}}"></script>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/layout.js"}}"></script>
 {{template "document_end" .}}
 {{end}}
 
@@ -15,15 +12,15 @@
     <h1>Bookmarks</h1>
     {{if .UserPubKey}}
       <p class="muted">Showing your saved notes from NIP-51 bookmark list events (kind 10003).</p>
+    {{end}}
+  </section>
+  <section class="feed" data-feed>
+    {{if .UserPubKey}}
+      {{template "bookmarks_items" .}}
     {{else}}
       <p><a href="/login" data-relay-aware>Login to view bookmarks</a></p>
     {{end}}
   </section>
-  {{if .UserPubKey}}
-    <section class="feed" data-feed>
-      {{template "bookmarks_items" .}}
-    </section>
-  {{end}}
 </section>
 {{end}}
 

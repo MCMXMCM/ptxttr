@@ -46,9 +46,7 @@ function ensurePublishStatusDialog() {
 }
 
 function relayStatusLabel(result) {
-  if (result?.accepted) return "[ OK ]";
-  const reason = String(result?.error || result?.message || "").trim();
-  return reason ? "[ X ]" : "[ X ]";
+  return result?.accepted ? "[ OK ]" : "[ X ]";
 }
 
 function relayDetailLabel(result) {

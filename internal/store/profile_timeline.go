@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"ptxt-nstr/internal/nostrx"
 )
@@ -10,6 +11,19 @@ type ProfileTimelineCounts struct {
 	Posts   int
 	Replies int
 	Media   int
+}
+
+// ProfilePosts selects standalone notes before applying the page limit. A run
+// of replies or reposts must not hide older posts or consume their cursor.
+func (s *Store) ProfilePosts(ctx context.Context, pubkey string, before int64, beforeID string, limit int) ([]nostrx.Event, error) {
+	if before <= 0 {
+		before = time.Now().Unix() + 1
+	}
+	return s.queryEvents(ctx, `SELECT e.raw_json FROM events e
+		WHERE e.pubkey = ? AND e.kind = ?
+		AND (e.created_at, e.id) < (?, ?)
+		AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.event_id = e.id AND t.name = 'e')
+		ORDER BY e.created_at DESC, e.id DESC LIMIT ?`, pubkey, nostrx.KindTextNote, before, beforeID, limit)
 }
 
 func (s *Store) ProfileTimelineCounts(ctx context.Context, pubkey string) (ProfileTimelineCounts, error) {

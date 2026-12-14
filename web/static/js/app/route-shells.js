@@ -10,7 +10,6 @@ import {
   threadRepliesHostSkeletonMarkup,
   threadTreeSkeletonMarkup,
 } from "../shell.js";
-import { renderStaticStubMainContent } from "../static-stub-pages.js";
 import { parseTagFromPath } from "../hashtag-utils.js";
 import { pubkeyFromProfilePath } from "../nav-routing.js";
 
@@ -28,10 +27,9 @@ function rightRail(html = "") {
   return `<aside class="right-rail" data-route-outlet="right-rail">${trimmed}</aside>`;
 }
 
-function staticRail(url, options = {}) {
+function staticRail(url) {
   return rightRail(staticRightRail(url.searchParams.get("q") || "", {
     mode: url.searchParams.get("mode") || "notes",
-    ...options,
   }));
 }
 
@@ -136,7 +134,7 @@ function timelineShell(url, { title = "", feedAttrs = "", loadMoreURL = "" } = {
       </section>
       ${loadMore}
     </section>
-    ${staticRail(url, { trending: false })}
+    ${staticRail(url)}
   `;
 }
 
@@ -144,14 +142,14 @@ function notificationsShell(url) {
   return `
     <section class="feed-column shell-main-top" ${outletMain("data-shell-main")}>
       <section class="page-heading"><h1>Notifications</h1></section>
-      <section class="notifications-toolbar" data-notifications-toolbar aria-hidden="true"></section>
+      <section class="notifications-toolbar" data-notifications-toolbar hidden></section>
       <section class="feed" data-feed data-notifications-feed>${notificationsLoaderMarkup()}</section>
     </section>
-    ${staticRail(url, { trending: false })}
+    ${staticRail(url)}
   `;
 }
 
-function searchShell(url) {
+function searchShell() {
   return `
     <section class="feed-column shell-main-top" ${outletMain("data-shell-main")}>
       <section class="page-heading search-heading" data-search-heading>
@@ -161,7 +159,6 @@ function searchShell(url) {
       <section class="feed search-results" data-feed data-search-results></section>
       <button class="load-more" data-load-more data-feed-url="/search" data-cursor="" data-cursor-id="" type="button" hidden>Load more</button>
     </section>
-    ${staticRail(url, { trending: false })}
   `;
 }
 
@@ -233,15 +230,6 @@ function profileShell(url) {
   `;
 }
 
-function stubShell(url) {
-  const mainContent = renderStaticStubMainContent(url.pathname) || `
-    <section class="feed-column shell-main-top" ${outletMain("data-shell-main")}>
-      <section class="page-heading"><h1 class="text-skeleton">--------------</h1></section>
-    </section>`;
-  const hideTrending = ["/about", "/settings", "/support", "/ios-plain-text-nostr", "/terms", "/privacy", "/relays"].includes(url.pathname);
-  return `${mainContent.replace(/<section\b/, `<section ${outletMain("data-shell-main")}`)}${staticRail(url, { trending: !hideTrending })}`;
-}
-
 export function renderShellForRoute(route, url) {
   if (route === "feed") return feedShell(url);
   if (route === "thread") return threadShell(url);
@@ -250,9 +238,7 @@ export function renderShellForRoute(route, url) {
   if (route === "read") return readShell(url);
   if (route === "bookmarks") return timelineShell(url, { title: "", loadMoreURL: "" });
   if (route === "notifications") return notificationsShell(url);
-  if (route === "search") return searchShell(url);
+  if (route === "search") return searchShell();
   if (route === "tag") return tagShell(url);
-  if (route === "relays") return stubShell(new URL("/relays", url.origin));
-  if (route === "stub") return stubShell(url);
   return "";
 }

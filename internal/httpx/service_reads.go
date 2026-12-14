@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -274,6 +275,7 @@ func authorMembershipKeys(membership authorMembership) []string {
 	for pubkey := range membership.exact {
 		out = append(out, pubkey)
 	}
+	sort.Strings(out)
 	return out
 }
 

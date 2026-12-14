@@ -65,7 +65,6 @@ func newTestServer(t *testing.T, opts testServerOptions) (*Server, *store.Store)
 		RequestTimeout:                   opts.requestTimeout,
 		WOTMaxAuthors:                    240,
 		HydrationEnabled:                 false,
-		SeedCrawlerEnabled:               false,
 		ViewerCrawlerEnabled:             false,
 		ServerMode:                       opts.serverMode,
 		ShareServerTransitionalFallbacks: !opts.disableTransitionalFallbacks,

@@ -19,14 +19,10 @@
 {{$referenceReplyLabel := replyBadgeText $referenceReplyCount}}
 {{$isSimpleRepost := isSimpleRepost $event}}
 {{$isQuotePost := isQuotePost $event}}
+{{$noCollapse := .NoCollapse}}
 {{$content := asciiMentionContent $source $profiles}}
-{{$preview := asciiFeedNotePreview $width $content}}
 {{$media := treeMediaFields $source $event.Tags}}
-{{$mediaSource := $source}}{{if ne $media.ItemsJSON ""}}{{$mediaSource = $media.DisplaySource}}{{end}}
-{{$mediaContent := asciiMentionContent $mediaSource $profiles}}
-{{$mediaPreview := asciiFeedNotePreview $width $mediaContent}}
-{{$desktopHeaderViewMore := and $preview.Collapsed (or $isSimpleRepost $isQuotePost)}}
-{{$mediaDesktopHeaderViewMore := and $mediaPreview.Collapsed (or $isSimpleRepost $isQuotePost) (eq $media.ItemsJSON "")}}
+{{$referenceMedia := treeMediaFields $reference.Content $reference.Tags}}
 {{$mentionsJSON := asciiMentionsJSONFor $profiles $source (or $reference.Content "") $inlineReferences}}
 {{$rTot := reactionTotalFor .ReactionTotals $event.ID}}
 {{$rView := reactionViewerFor .ReactionViewers $event.ID}}
@@ -36,17 +32,17 @@
 <article class="note {{if eq $event.ID $selectedID}}is-focused{{end}}" id="note-{{$event.ID}}" data-created-at="{{$event.CreatedAt}}" data-ascii-kind="note" data-ascii-author="{{$author}}" data-ascii-age="{{$age}}" data-ascii-avatar="{{$avatar}}" data-ascii-reply-label="{{$replyLabel}}" data-ascii-reply-count="{{$replyCount}}" data-ascii-reaction-total="{{$rTot}}" data-ascii-reaction-viewer="{{$rView}}" data-ascii-event-kind="{{$event.Kind}}" data-ascii-user-href="{{profileHref $event.PubKey $event.RelayURL}}" data-ascii-thread-href="/thread/{{$event.ID}}" data-ascii-thread-root-id="{{$threadRootID}}" data-ascii-select-href="{{threadSelectHref $event}}" data-ascii-nevent="{{nevent $event.ID $event.PubKey}}" data-ascii-npub="{{npub $event.PubKey}}" data-ascii-relay="{{$event.RelayURL}}" data-ascii-ref-mode="{{if $isSimpleRepost}}repost{{else if $isQuotePost}}quote{{end}}" data-ascii-ref-author="{{if $hasReference}}{{asciiAuthor $width $profiles $reference.PubKey}}{{else if $referenceID}}{{short $referenceID}}{{end}}" data-ascii-ref-age="{{if $hasReference}}{{relTime $reference.CreatedAt}}{{else}}?{{end}}" data-ascii-ref-thread-href="{{if $hasReference}}/thread/{{$reference.ID}}{{else if $referenceID}}/thread/{{$referenceID}}{{end}}" data-ascii-ref-relay="{{if $hasReference}}{{$reference.RelayURL}}{{end}}" data-ascii-ref-reply-label="{{$referenceReplyLabel}}" data-ascii-ref-reply-count="{{$referenceReplyCount}}" data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}"{{if $mentionsJSON}} data-ascii-mentions="{{$mentionsJSON}}"{{end}}{{with imetaMediaItemsJSON $event.Tags}} data-ascii-imeta-media="{{.}}"{{end}}{{if $hasReference}}{{with imetaMediaItemsJSON $reference.Tags}} data-ascii-ref-imeta-media="{{.}}"{{end}}{{end}}>
 {{if $isSimpleRepost}}<p class="note-feed-context note-feed-context--repost">{{repostContextHTML $profiles $event}}</p>{{end}}
 <template class="note-reply-context-tmpl">{{if replyContextVisible $event}}{{replyContextHTML $profiles $event}}{{end}}</template>
-<pre class="ascii-card"><a class="note-feed-avatar" href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware aria-hidden="true" tabindex="-1">{{if $avatar}}<img src="{{$avatar}}" data-ptxt-avatar-retry-src="{{$avatarRetry}}" alt="" loading="lazy" decoding="async">{{end}}</a><span class="ascii-ssr-media-mode ascii-ssr-media-on">{{if $mediaDesktopHeaderViewMore}}<span class="ascii-line ascii-line-feed-header ascii-ssr-mobile-only"><span >+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "[...]" "+"}}<a href="/thread/{{$event.ID}}" data-relay-aware>[...]</a>+</span></span><span class="ascii-line ascii-line-feed-header ascii-ssr-desktop-only"><span >+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "view more" "+"}}<button type="button" class="link-button">view more</button>+</span></span>{{else}}<span class="ascii-line ascii-line-feed-header"><span >+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "[...]" "+"}}<a href="/thread/{{$event.ID}}" data-relay-aware>[...]</a>+</span></span>{{end}}</span><span class="ascii-ssr-media-mode ascii-ssr-media-off">{{if $desktopHeaderViewMore}}<span class="ascii-line ascii-line-feed-header ascii-ssr-mobile-only"><span >+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "[...]" "+"}}<a href="/thread/{{$event.ID}}" data-relay-aware>[...]</a>+</span></span><span class="ascii-line ascii-line-feed-header ascii-ssr-desktop-only"><span >+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "view more" "+"}}<button type="button" class="link-button">view more</button>+</span></span>{{else}}<span class="ascii-line ascii-line-feed-header"><span >+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "[...]" "+"}}<a href="/thread/{{$event.ID}}" data-relay-aware>[...]</a>+</span></span>{{end}}</span>
-<span class="ascii-ssr-media-mode ascii-ssr-media-on"><span class="ascii-line">{{asciiBoxLine $width ""}}</span>
-<span class="note-content ascii-note-content"><span class="ascii-line">{{asciiBoxLine $width ""}}</span>
-{{range $mediaPreview.Lines}}<span class="ascii-line">{{.}}</span>
-{{end}}<span class="ascii-line">{{asciiBoxLine $width ""}}</span>{{if $mediaPreview.Collapsed}}<span class="ascii-line ascii-line-note-view-more{{if eq $media.ItemsJSON ""}} ascii-ssr-mobile-only{{end}}">|        <button type="button" class="link-button">view more</button>{{asciiFeedViewMorePad $width}} |</span>{{end}}{{if $isSimpleRepost}}{{template "ascii_repost_placeholder" dict "Width" $width "ReferenceID" $referenceID}}{{end}}{{if $media.Items}}<span class="ascii-line note-image-boxed-row note-media-grid-row" style="--ascii-box-row-width: {{$width}}ch"><span class="note-media-grid-edge note-media-grid-edge-left" aria-hidden="true"></span>{{template "ssr_media_grid_span" $media}}<span class="note-media-grid-edge note-media-grid-edge-right" aria-hidden="true"></span></span>
-{{end}}{{if $hasReference}}{{$referenceMedia := treeMediaFields $reference.Content $reference.Tags}}{{template "ssr_reference_media_row" dict "Media" $referenceMedia "Width" $width}}{{end}}</span><span class="ascii-line">{{asciiBoxLine $width ""}}</span>
-{{$rb := reactionBracketBlock $rTot $rView}}{{if $mediaPreview.Collapsed}}<span class="ascii-line ascii-ssr-mobile-only">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span><span class="ascii-line ascii-ssr-desktop-only">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{else}}<span class="ascii-line">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{end}}</span><span class="ascii-ssr-media-mode ascii-ssr-media-off"><span class="ascii-line">{{asciiBoxLine $width ""}}</span>
-<span class="note-content ascii-note-content"><span class="ascii-line">{{asciiBoxLine $width ""}}</span>
-{{range $preview.Lines}}<span class="ascii-line">{{.}}</span>
-{{end}}<span class="ascii-line">{{asciiBoxLine $width ""}}</span>{{if $preview.Collapsed}}<span class="ascii-line ascii-line-note-view-more ascii-ssr-mobile-only">|        <button type="button" class="link-button">view more</button>{{asciiFeedViewMorePad $width}} |</span>{{end}}{{if $isSimpleRepost}}{{template "ascii_repost_placeholder" dict "Width" $width "ReferenceID" $referenceID}}{{end}}</span><span class="ascii-line">{{asciiBoxLine $width ""}}</span>
-{{if $preview.Collapsed}}<span class="ascii-line ascii-ssr-mobile-only">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{if $desktopHeaderViewMore}}<span class="ascii-line ascii-ssr-desktop-only">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{else}}<span class="ascii-line ascii-ssr-desktop-only">+-- {{$rb}} --- <button type="button" class="link-button">view more</button> {{asciiNoteCollapsedFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{end}}{{else}}<span class="ascii-line">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{end}}</span></pre>
+<pre class="ascii-card"><a class="note-feed-avatar" href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware aria-hidden="true" tabindex="-1">{{if $avatar}}<img src="{{$avatar}}" data-ptxt-avatar-retry-src="{{$avatarRetry}}" alt="" loading="lazy" decoding="async">{{end}}</a>{{range $mode := noteMediaModes (or $media.Items $referenceMedia.Items)}}{{if $mode}}<span class="ascii-ssr-media-mode ascii-ssr-media-{{$mode}}">{{end}}{{- $showMedia := ne $mode "off" -}}
+{{- $hasInlineMedia := and $showMedia $media.Items -}}
+{{- $body := $content -}}{{if $hasInlineMedia}}{{$body = asciiMentionContent $media.DisplaySource $profiles}}{{end}}
+{{- $preview := asciiNotePreview $width $body (not $noCollapse) -}}
+{{- $headerViewMore := and $preview.Collapsed (or $isSimpleRepost $isQuotePost) (not $hasInlineMedia) -}}
+{{if $headerViewMore}}<span class="ascii-line ascii-line-feed-header ascii-ssr-mobile-only"><span>+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "[...]" "+"}}<a href="/thread/{{$event.ID}}" data-relay-aware>[...]</a>+</span></span><span class="ascii-line ascii-line-feed-header ascii-ssr-desktop-only"><span>+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "view more" "+"}}<button type="button" class="link-button">view more</button>+</span></span>{{else}}<span class="ascii-line ascii-line-feed-header"><span>+--</span><span class="ascii-line-feed-header-tail"><a href="{{profileHref $event.PubKey $event.RelayURL}}" data-relay-aware>{{$author}}</a> -- {{$age}} {{asciiFeedHeaderFill $width "+--" $author " -- " $age " " "[...]" "+"}}<a href="/thread/{{$event.ID}}" data-relay-aware>[...]</a>+</span></span>{{end}}
+<span class="ascii-line">{{asciiBoxLine $width ""}}</span>
+<span class="note-content ascii-note-content">{{if $body}}{{range $preview.Lines}}<span class="ascii-line">{{.}}</span>
+{{end}}{{end}}{{if $preview.Collapsed}}<span class="ascii-line ascii-line-note-view-more{{if not $hasInlineMedia}} ascii-ssr-mobile-only{{end}}">|        <button type="button" class="link-button">view more</button>{{asciiFeedViewMorePad $width}} |</span>{{end}}{{if $isSimpleRepost}}{{template "ascii_repost_placeholder" dict "Width" $width "ReferenceID" $referenceID}}{{end}}{{if $hasInlineMedia}}<span class="ascii-line note-image-boxed-row note-media-grid-row" style="--ascii-box-row-width: {{$width}}ch"><span class="note-media-grid-edge note-media-grid-edge-left" aria-hidden="true"></span>{{template "ssr_media_grid_span" $media}}<span class="note-media-grid-edge note-media-grid-edge-right" aria-hidden="true"></span></span>
+{{end}}{{if and $showMedia $referenceMedia.Items}}{{template "ssr_reference_media_row" dict "Media" $referenceMedia "Width" $width}}{{end}}</span><span class="ascii-line">{{asciiBoxLine $width ""}}</span>
+{{$rb := reactionBracketBlock $rTot $rView}}{{if $preview.Collapsed}}<span class="ascii-line ascii-ssr-mobile-only">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{if or $headerViewMore $hasInlineMedia}}<span class="ascii-line ascii-ssr-desktop-only">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{else}}<span class="ascii-line ascii-ssr-desktop-only">+-- {{$rb}} --- <button type="button" class="link-button">view more</button> {{asciiNoteCollapsedFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{end}}{{else}}<span class="ascii-line">+-- {{$rb}} {{asciiNoteFooterFill $width $rb $replyLabel}}{{if $replyLabel}} {{$replyLabel}}{{end}} [<a href="/thread/{{$event.ID}}" data-relay-aware data-reply-action data-reply-root-id="{{$threadRootID}}" data-reply-target-id="{{$event.ID}}" data-reply-pubkey="{{$event.PubKey}}">reply</a>] ---+</span>{{end}}{{if $mode}}</span>{{end}}{{end}}</pre>
 <template class="ascii-source">{{$content}}</template>
 <template class="ascii-reference-source">{{if $hasReference}}{{asciiMentionContent $reference.Content $profiles}}{{else if $referenceID}}[reposted note unavailable on current relays]{{end}}</template>
 {{range $inlineReferences}}<template class="ascii-inline-reference-source" data-ascii-ref-id="{{.ID}}" data-ascii-ref-author="{{asciiAuthor $width $profiles .PubKey}}" data-ascii-ref-age="{{relTime .CreatedAt}}" data-ascii-ref-thread-href="/thread/{{.ID}}" data-ascii-ref-reply-label="{{replyBadgeText (replyCountFor $replyCounts .ID)}}">{{asciiMentionContent .Content $profiles}}</template>{{end}}
@@ -58,12 +54,12 @@
 
 {{define "ssr_media_grid_span" -}}
 {{$items := .Items -}}{{$ratio := mediaGridAspectRatio $items -}}
-<span class="note-media-grid-wrap ascii-inline-media" data-media-grid-signature="{{mediaGridSignature $items}}"><span class="{{mediaGridClass $items}}{{if and (eq (len $items) 1) (eq (index $items 0).Type "video")}} note-media-grid-single-video{{end}}"{{if $ratio}} style="{{mediaGridAspectStyle $items}}" data-media-grid-aspect-ratio="{{$ratio}}"{{end}}>{{range $index, $item := mediaGridVisibleItems $items}}{{if eq $item.Type "image"}}<button type="button" class="note-media-tile note-media-image-tile" data-media-grid-open="{{$index}}" aria-label="Open media {{add $index 1}} of {{len $items}}"><img src="{{$item.URL}}" alt="" loading="lazy" decoding="async"{{if and (gt $item.Width 0) (gt $item.Height 0)}} width="{{$item.Width}}" height="{{$item.Height}}"{{end}}></button>{{else}}<span class="note-media-tile note-media-video-tile{{if eq (len $items) 1}} note-media-video-tile-single{{end}}" aria-label="Video {{add $index 1}} of {{len $items}}"><video src="{{$item.URL}}" controls preload="metadata" playsinline></video></span>{{end}}{{end}}{{if gt (len $items) 6}}<button type="button" class="note-media-tile note-media-more-tile" data-media-grid-open="5" aria-label="View all {{len $items}} media items">+</button>{{end}}</span></span>
+<span class="note-media-grid-wrap ascii-inline-media" data-media-grid-signature="{{mediaGridSignature $items}}"><span class="{{mediaGridClass $items}}"{{if $ratio}} style="{{mediaGridAspectStyle $items}}" data-media-grid-aspect-ratio="{{$ratio}}"{{end}}>{{range $index, $item := mediaGridVisibleItems $items}}{{if eq $item.Type "image"}}<button type="button" class="note-media-tile note-media-image-tile" data-media-grid-open="{{$index}}" aria-label="Open media {{add $index 1}} of {{len $items}}"><img src="{{$item.URL}}" alt="" loading="lazy" decoding="async"{{if and (gt $item.Width 0) (gt $item.Height 0)}} width="{{$item.Width}}" height="{{$item.Height}}"{{end}}></button>{{else}}<span class="note-media-tile note-media-video-tile" aria-label="Video {{add $index 1}} of {{len $items}}"><video src="{{$item.URL}}" controls preload="metadata" playsinline></video></span>{{end}}{{end}}{{if gt (len $items) 6}}<button type="button" class="note-media-tile note-media-more-tile" data-media-grid-open="5" aria-label="View all {{len $items}} media items">+</button>{{end}}</span></span>
 {{- end}}
 
 {{define "ssr_media_grid_div" -}}
 {{$items := .Items -}}{{$ratio := mediaGridAspectRatio $items -}}
-<div class="note-media-grid-wrap thread-tree-media-grid-wrap" data-media-grid-signature="{{mediaGridSignature $items}}"><div class="{{mediaGridClass $items}}{{if and (eq (len $items) 1) (eq (index $items 0).Type "video")}} note-media-grid-single-video{{end}}"{{if $ratio}} style="{{mediaGridAspectStyle $items}}" data-media-grid-aspect-ratio="{{$ratio}}"{{end}}>{{range $index, $item := mediaGridVisibleItems $items}}{{if eq $item.Type "image"}}<button type="button" class="note-media-tile note-media-image-tile" data-media-grid-open="{{$index}}" aria-label="Open media {{add $index 1}} of {{len $items}}"><img src="{{$item.URL}}" alt="" loading="lazy" decoding="async"{{if and (gt $item.Width 0) (gt $item.Height 0)}} width="{{$item.Width}}" height="{{$item.Height}}"{{end}}></button>{{else}}<span class="note-media-tile note-media-video-tile{{if eq (len $items) 1}} note-media-video-tile-single{{end}}" aria-label="Video {{add $index 1}} of {{len $items}}"><video src="{{$item.URL}}" controls preload="metadata" playsinline></video></span>{{end}}{{end}}{{if gt (len $items) 6}}<button type="button" class="note-media-tile note-media-more-tile" data-media-grid-open="5" aria-label="View all {{len $items}} media items">+</button>{{end}}</div></div>
+<div class="note-media-grid-wrap thread-tree-media-grid-wrap" data-media-grid-signature="{{mediaGridSignature $items}}"><div class="{{mediaGridClass $items}}"{{if $ratio}} style="{{mediaGridAspectStyle $items}}" data-media-grid-aspect-ratio="{{$ratio}}"{{end}}>{{range $index, $item := mediaGridVisibleItems $items}}{{if eq $item.Type "image"}}<button type="button" class="note-media-tile note-media-image-tile" data-media-grid-open="{{$index}}" aria-label="Open media {{add $index 1}} of {{len $items}}"><img src="{{$item.URL}}" alt="" loading="lazy" decoding="async"{{if and (gt $item.Width 0) (gt $item.Height 0)}} width="{{$item.Width}}" height="{{$item.Height}}"{{end}}></button>{{else}}<span class="note-media-tile note-media-video-tile" aria-label="Video {{add $index 1}} of {{len $items}}"><video src="{{$item.URL}}" controls preload="metadata" playsinline></video></span>{{end}}{{end}}{{if gt (len $items) 6}}<button type="button" class="note-media-tile note-media-more-tile" data-media-grid-open="5" aria-label="View all {{len $items}} media items">+</button>{{end}}</div></div>
 {{- end}}
 
 {{define "ssr_reference_media_row"}}
@@ -94,20 +90,21 @@
       <div class="profile-hero-head">
         <div class="profile-hero-top">
           <h1 class="profile-display-name">{{if .Profile.Display}}{{.Profile.Display}}{{else if .Profile.Name}}{{.Profile.Name}}{{else}}{{short .Profile.PubKey}}{{end}}</h1>
-          <details class="ascii-action-menu profile-hero-options-menu" data-profile-stats-menu data-profile-actions data-profile-pubkey="{{.Profile.PubKey}}">
-            <summary class="profile-hero-options-trigger" data-ascii-action-menu-trigger="1" aria-haspopup="menu" aria-expanded="false" aria-label="Profile options">...</summary>
-            <span class="ascii-action-menu-list" role="menu">
-              <span class="profile-follow-mute" data-profile-follow-mute>
-                <button type="button" role="menuitem" class="link-button profile-follow-toggle" data-follow-toggle data-pubkey="{{.Profile.PubKey}}" aria-pressed="false">Follow</button>
+          <div class="profile-hero-top-actions" data-profile-actions data-profile-pubkey="{{.Profile.PubKey}}">
+            <a class="profile-follow-pill" data-follow-login href="/login" aria-label="Log in to follow">Follow</a>
+            <button type="button" class="profile-follow-toggle profile-follow-pill" hidden data-follow-toggle data-pubkey="{{.Profile.PubKey}}" aria-pressed="false">Follow</button>
+            <details class="ascii-action-menu profile-hero-options-menu" data-profile-stats-menu>
+              <summary class="profile-hero-options-trigger" data-ascii-action-menu-trigger="1" aria-haspopup="menu" aria-expanded="false" aria-label="Profile options">...</summary>
+              <span class="ascii-action-menu-list" role="menu">
                 <button type="button" role="menuitem" class="link-button profile-mute-toggle" data-mute-toggle data-pubkey="{{.Profile.PubKey}}" aria-pressed="false" hidden>Mute</button>
+                <a role="menuitem" href="/" data-relay-aware>view feed</a>
+                <button type="button" role="menuitem" class="link-button" data-profile-tab="user-tab-identifiers">Identities</button>
+                <button type="button" role="menuitem" class="link-button" data-profile-hex-copy data-pubkey="{{.Profile.PubKey}}">Copy hex pubkey</button>
+                <a role="menuitem" href="/profile/edit" class="link-button" data-own-profile-edit hidden>Edit profile</a>
+                <button type="button" role="menuitem" class="link-button" data-own-profile-logout data-logout data-logout-redirect="/login" hidden>Log out</button>
               </span>
-              <a role="menuitem" href="/" data-relay-aware>view feed</a>
-              <button type="button" role="menuitem" class="link-button" data-profile-tab="user-tab-identifiers">Identities</button>
-              <button type="button" role="menuitem" class="link-button" data-profile-hex-copy data-pubkey="{{.Profile.PubKey}}">Copy hex pubkey</button>
-              <a role="menuitem" href="/profile/edit" class="link-button" data-own-profile-edit hidden>Edit profile</a>
-              <button type="button" role="menuitem" class="link-button" data-own-profile-logout data-logout data-logout-redirect="/login" hidden>Log out</button>
-            </span>
-          </details>
+            </details>
+          </div>
         </div>
       </div>
       <div class="profile-hero-media-row">
@@ -117,11 +114,11 @@
         <div class="profile-hero-side">
           {{if .Profile.NIP05}}
           <p class="profile-nip05-line profile-hero-nip05" data-nip05-verify data-nip05="{{.Profile.NIP05}}" data-pubkey="{{.Profile.PubKey}}">
-            <span class="profile-nip05-text">{{.Profile.NIP05}}</span>
+            <span class="profile-nip05-text">{{nip05Display .Profile.NIP05}}</span>
             {{if .NIP05Status}}
-            <button type="button" class="profile-nip05-status {{if eq .NIP05Status "verified"}}is-ok{{else}}is-error{{end}}" data-nip05-status data-nip05-status-kind="{{.NIP05Status}}" data-nip05-status-detail="{{.NIP05StatusLabel}}" aria-label="NIP-5 verification status: {{.NIP05StatusLabel}}" aria-haspopup="dialog" aria-expanded="false">{{if eq .NIP05Status "verified"}}✓{{else}}×{{end}}</button>
+            <button type="button" class="profile-nip05-status {{if eq .NIP05Status "verified"}}is-ok{{else}}is-error{{end}}" data-nip05-status data-nip05-status-kind="{{.NIP05Status}}" data-nip05-status-detail="{{.NIP05StatusLabel}}" aria-label="NIP-05 verification status: {{.NIP05StatusLabel}}" aria-haspopup="dialog" aria-expanded="false">{{if eq .NIP05Status "verified"}}✓{{else}}×{{end}}</button>
             {{else}}
-            <button type="button" class="profile-nip05-status muted" data-nip05-status aria-label="NIP-5 verification status" aria-haspopup="dialog" aria-expanded="false" hidden>…</button>
+            <button type="button" class="profile-nip05-status muted" data-nip05-status aria-label="NIP-05 verification status" aria-haspopup="dialog" aria-expanded="false" hidden>…</button>
             {{end}}
           </p>
           {{end}}
@@ -340,10 +337,10 @@
     <a href="/settings" data-relay-aware data-main-menu-link {{if eq .Active "settings"}}aria-current="page"{{end}}><span class="rail-icon" aria-hidden="true">=</span><span class="rail-label">Settings</span></a>
     <a href="/about" data-relay-aware data-main-menu-link {{if eq .Active "about"}}aria-current="page"{{end}}><span class="rail-icon" aria-hidden="true">i</span><span class="rail-label">About</span></a>
   </nav>
-  <button type="button" class="rail-post" data-post-trigger>Post</button>
+  <button type="button" class="rail-post" data-post-trigger{{if not .ViewerPubKey}} hidden{{end}}>Post</button>
   <div class="rail-user">
     <a href="/login" class="rail-user-profile" data-session-user-link data-relay-aware aria-label="Log in">
-      <img src="" alt="" loading="lazy" decoding="async" data-session-avatar hidden>
+      <img alt="" loading="lazy" decoding="async" data-session-avatar hidden>
       <span class="rail-avatar-fallback" data-session-avatar-fallback>@</span>
       <span class="rail-user-copy" data-session-user-copy hidden>
         <strong data-session-display-name>Guest</strong>
@@ -411,36 +408,6 @@
 {{define "right_rail_static"}}
 <aside class="right-rail">
   {{template "search_form" .}}
-  {{if not .HideTrendingRail}}
-  <section class="trending-panel">
-    <h2>Trending</h2>
-    <label class="trending-filter">Timeframe
-      <select disabled>
-        <option>24hr</option>
-        <option>1 Week</option>
-      </select>
-    </label>
-    <p class="muted">Trending placeholders appear here outside the feed page.</p>
-  </section>
-  {{end}}
-</aside>
-{{end}}
-
-{{define "login_right_rail"}}
-<aside class="right-rail login-right-rail">
-  {{template "search_form" .}}
-  <section class="trending-panel login-help-panel">
-    <h2>How login works</h2>
-    <p class="muted">{{if .DesktopMode}}Keys stay on this device.{{else}}Keys stay in your browser. The server only needs your public key for read paths.{{end}}</p>
-    <ul class="login-help-list">
-      <li><strong>Npub Login:</strong> read-only browsing with a public key (<a href="https://github.com/nostr-protocol/nips/blob/master/19.md" target="_blank" rel="noopener noreferrer">NIP-19</a>).</li>
-      {{if not .DesktopMode}}
-      <li><strong>Browser Extension:</strong> connect an extension that exposes <code>window.nostr</code> (<a href="https://github.com/nostr-protocol/nips/blob/master/07.md" target="_blank" rel="noopener noreferrer">NIP-07</a>).</li>
-      {{end}}
-      <li><strong>Nsec Login:</strong> {{if .DesktopMode}}use a private key stored locally on this device.{{else}}local private key usage for signing during this login; high risk.{{end}}</li>
-      <li><strong>Sign up:</strong> the {{if .DesktopMode}}app{{else}}browser{{end}} generates a new keypair; copy your <code>npub</code> and <code>nsec</code> to a safe place before continuing to the app.</li>
-    </ul>
-  </section>
 </aside>
 {{end}}
 

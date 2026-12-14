@@ -18,24 +18,8 @@
       <section class="user-tab-panel" aria-label="Posts" id="user-panel-posts" data-user-fragment="posts">
         <button class="feed-new-notes" type="button" data-profile-new-notes hidden>Show <span data-profile-new-notes-count>0</span> newer posts</button>
         <div class="feed" data-feed data-profile-feed="posts">
-          {{if .Feed}}
-            {{template "user_posts_items" .}}
-          {{else if .ProfileTimelineTerminal}}
-            {{template "user_posts_items" .}}
-          {{else}}
-          <div data-feed-loader>
-            <div class="retro-loader-block" data-retro-loader data-retro-loader-type="profile-posts" data-retro-loader-title="loading posts" data-retro-loader-statuses="showing cached profile identity...||loading profile details...||reading cached posts...||checking for newer relay notes...||assembling profile timeline..." data-retro-loader-complete="posts incoming..." data-retro-loader-progress-width="30" data-retro-loader-status-window="4">
-              <p class="retro-loader-title" data-retro-loader-title>loading posts</p>
-              <p class="muted retro-loader-summary" data-retro-loader-summary>collecting profile posts from cache and relays.</p>
-              <div class="retro-loader-progress-block">
-                <pre class="retro-loader-progress" data-retro-loader-progress aria-live="polite"></pre>
-              </div>
-              <div class="retro-loader-activity-block">
-                <pre class="retro-loader-activity" data-retro-loader-activity aria-live="polite"></pre>
-              </div>
-            </div>
-          </div>
-          {{end}}
+          {{template "user_posts_items" .}}
+          {{if and (not .Feed) .ViewerPubKey}}<a href="/u/{{.Profile.PubKey}}">Check again</a>{{end}}
         </div>
         <button class="load-more" data-load-more data-feed-url="/u/{{.Profile.PubKey}}" data-fragment="posts" data-cursor="{{.Cursor}}" data-cursor-id="{{.CursorID}}" type="button"{{if not .HasMore}} hidden{{end}} data-has-more="{{if .HasMore}}1{{else}}0{{end}}">Load more</button>
       </section>
@@ -114,8 +98,6 @@
   </section>
   {{template "user_right_rail" .}}
 </div>
-{{if not .GuestSliceV2}}<script type="module" src="{{assetPath .AssetBasePath "/static/js/layout.js"}}"></script>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/relays.js"}}"></script>{{end}}
 {{template "document_end" .}}
 {{end}}
 
@@ -124,9 +106,9 @@
 {{end}}
 
 {{define "user_stats"}}
-<button type="button" class="link-button profile-stat-link" data-profile-tab="user-tab-following">Following <span class="muted">({{if .ClientShellStats}}<span data-profile-following-count>...</span>{{else if .FollowingList.CachedExact}}{{.FollowingList.CachedTotal}}{{else}}{{len .FollowingList.Items}}+{{end}})</span></button>
+<button type="button" class="link-button profile-stat-link" data-profile-tab="user-tab-following">Following <span class="muted">({{if .FollowingList.CachedExact}}{{.FollowingList.CachedTotal}}{{else}}{{len .FollowingList.Items}}+{{end}})</span></button>
 <span class="muted profile-stats-sep" aria-hidden="true">•</span>
-<button type="button" class="link-button profile-stat-link" data-profile-tab="user-tab-followers">Followed <span class="muted">({{if .ClientShellStats}}<span data-profile-followers-count>...</span>{{else if .FollowersList.CachedExact}}{{.FollowersList.CachedTotal}}{{else}}{{len .FollowersList.Items}}+{{end}})</span></button>
+<button type="button" class="link-button profile-stat-link" data-profile-tab="user-tab-followers">Followed <span class="muted">({{if .FollowersList.CachedExact}}{{.FollowersList.CachedTotal}}{{else}}{{len .FollowersList.Items}}+{{end}})</span></button>
 <span class="muted profile-stats-sep profile-relays-shortcut-sep" aria-hidden="true">•</span>
 <button type="button" class="link-button profile-stat-link profile-relays-shortcut" data-profile-tab="user-tab-relays">Relays</button>
 {{end}}
@@ -255,7 +237,7 @@
       <span class="profile-follow-display">{{displayName $profiles $pubkey}}</span>
       <span class="muted profile-follow-secondary{{if not $nip05}} profile-follow-secondary--empty{{end}}"{{if $nip05}} data-nip05-verify data-nip05="{{$nip05}}" data-pubkey="{{$pubkey}}"{{end}}>
         <span>{{$nip05Display}}{{if not $nip05}}no nip-05 published{{end}}</span>
-        {{if $nip05}}<span class="profile-nip05-status" data-nip05-status data-nip05-status-kind="checking" aria-label="Checking NIP-5 verification" aria-expanded="false" role="button" tabindex="0" hidden></span>{{end}}
+        {{if $nip05}}<span class="profile-nip05-status" data-nip05-status data-nip05-status-kind="checking" aria-label="Checking NIP-05 verification" aria-expanded="false" role="button" tabindex="0" hidden></span>{{end}}
       </span>
       <span class="muted profile-follow-npub mono">{{npub $pubkey}}</span>
     </span>
@@ -277,7 +259,7 @@
 {{end}}
 
 {{define "user_posts_items"}}
-{{template "user_event_items" dict "Events" .Feed "Profiles" .Profiles "ReplyCounts" .ReplyCounts "ReactionTotals" .ReactionTotals "ReactionViewers" .ReactionViewers "ReferencedEvents" .ReferencedEvents "AsciiWidth" .AsciiWidth "EmptyMessage" "No posts found yet."}}
+{{template "user_event_items" dict "Events" .Feed "Profiles" .Profiles "ReplyCounts" .ReplyCounts "ReactionTotals" .ReactionTotals "ReactionViewers" .ReactionViewers "ReferencedEvents" .ReferencedEvents "AsciiWidth" .AsciiWidth "EmptyMessage" "No cached posts found yet."}}
 {{end}}
 
 {{define "user_replies_items"}}

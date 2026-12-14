@@ -56,7 +56,6 @@ var (
 	ogAuthorAccent     = color.RGBA{R: 0x7d, G: 0xb7, B: 0xff, A: 0xff}
 	ogBorderForeground = color.RGBA{R: 0x66, G: 0x66, B: 0x66, A: 0xff}
 	ogPanelBackground  = color.RGBA{R: 0x1b, G: 0x1c, B: 0x1e, A: 0xff}
-	ogChildBackground  = color.RGBA{R: 0x1d, G: 0x1d, B: 0x1d, A: 0xff}
 )
 
 type ogCardData struct {
@@ -790,10 +789,10 @@ func clipOGText(s string, maxCols int) string {
 	if len(runes) <= maxCols {
 		return string(runes)
 	}
-	if maxCols <= 1 {
+	if maxCols <= 3 {
 		return string(runes[:maxCols])
 	}
-	return string(runes[:maxCols-1]) + "…"
+	return string(runes[:maxCols-3]) + "..."
 }
 
 // drawText writes s at (x, baselineY) using the supplied face and color.
@@ -809,33 +808,6 @@ func drawText(dst draw.Image, face font.Face, c color.Color, x, baselineY int, s
 		Dot:  fixed.P(x, baselineY),
 	}
 	d.DrawString(s)
-}
-
-// drawHorizontalLine fills a single horizontal pixel row across the image.
-func drawHorizontalLine(dst *image.RGBA, y int, c color.Color) {
-	bounds := dst.Bounds()
-	if y < bounds.Min.Y || y >= bounds.Max.Y {
-		return
-	}
-	for x := bounds.Min.X; x < bounds.Max.X; x++ {
-		dst.Set(x, y, c)
-	}
-}
-
-func drawVerticalLine(dst *image.RGBA, x, top, bottom int, c color.Color) {
-	bounds := dst.Bounds()
-	if x < bounds.Min.X || x >= bounds.Max.X {
-		return
-	}
-	if top < bounds.Min.Y {
-		top = bounds.Min.Y
-	}
-	if bottom > bounds.Max.Y {
-		bottom = bounds.Max.Y
-	}
-	for y := top; y < bottom; y++ {
-		dst.Set(x, y, c)
-	}
 }
 
 func drawFilledRect(dst draw.Image, r image.Rectangle, c color.Color) {
@@ -1007,8 +979,8 @@ func finalizeWrappedLines(lines []string, maxLines int, original string) []strin
 		return lines
 	}
 	last := lines[len(lines)-1]
-	if !strings.HasSuffix(last, "…") {
-		lines[len(lines)-1] = strings.TrimRight(last, " ") + "…"
+	if !strings.HasSuffix(last, "...") {
+		lines[len(lines)-1] = strings.TrimRight(last, " ") + "..."
 	}
 	if len(lines) > maxLines {
 		lines = lines[:maxLines]

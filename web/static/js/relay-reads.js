@@ -167,11 +167,6 @@ async function fetchETagEventsBatched(relays, ids, { kinds, perEventLimit, tagNa
   return dedupeEventsByID(events);
 }
 
-async function withServerFallback(directFn, serverFn) {
-  if (appFeatures().localFirst) return serverFn();
-  return directFn();
-}
-
 async function fetchReplaceable(pubkey, kind, { relays = [], forceRefresh = false, includeViewerRelays = true, relayCache = true } = {}) {
   const pk = normalizePubkey(pubkey);
   if (!pk) return null;
@@ -250,12 +245,12 @@ export async function fetchMuteList(pubkey) {
 }
 
 /**
- * Newest copy of a viewer's replaceable list to base an edit on. Always
+ * Newest copy of a viewer's replaceable event to base an edit on. Always
  * reads the relays again instead of trusting a cached copy or cached relay
  * result that may be empty, stale, or loaded while the tab was hidden.
- * Resolves null when no list was found.
+ * Resolves null when no event was found.
  */
-export async function fetchLatestListForWrite(pubkey, kind) {
+export async function fetchLatestReplaceableForWrite(pubkey, kind) {
   return fetchReplaceable(pubkey, kind, { forceRefresh: true, relayCache: false });
 }
 
@@ -419,67 +414,58 @@ export async function fetchProfileFollowGraph(pubkey, { relays = [], followerLim
     };
   }
   const relayList = readRelaysForFetch(relays, { includeViewerRelays });
-  return withServerFallback(
-    async () => fetchCachedQuery({
-      queryKey: queryKeys.followGraph(pk, relayList, followerLimit),
-      queryFn: async () => {
-        if (!relayList.length) {
-          return {
-            pubkey: pk,
-            following: [],
-            followers: [],
-            followEvent: null,
-            relayHints: new Map(),
-          };
-        }
-        // Author kind-3 data is a replaceable event. Keep this request separate
-        // from the expensive reverse `#p` lookup: several relays return an
-        // empty combined multi-filter response even when they have the
-        // profile's current contact list.
-        const [followEvent, followerEvents] = await Promise.all([
-          fetchReplaceable(pk, KIND_FOLLOW, {
-            relays: relayList,
-            forceRefresh: true,
-            includeViewerRelays: false,
-          }),
-          relayFetch(relayList, [{
-            kinds: [KIND_FOLLOW],
-            "#p": [pk],
-            limit: Math.max(1, Number(followerLimit) || 250),
-          }]),
-        ]);
-        const deduped = dedupeEventsByID([
-          ...(followEvent ? [followEvent] : []),
-          ...(Array.isArray(followerEvents) ? followerEvents : []),
-        ]);
-        if (deduped.length) await putEvents(deduped);
-        const following = followEvent ? followPubkeys(followEvent) : [];
-        const followers = uniqueNonEmpty(
-          deduped
-            .filter((event) => Number(event.kind) === KIND_FOLLOW)
-            .filter((event) => (event.tags || []).some((tag) => Array.isArray(tag) && tag[0] === "p" && normalizePubkey(tag[1]) === pk))
-            .map((event) => normalizePubkey(event.pubkey))
-            .filter((author) => author && author !== pk),
-        );
+  return fetchCachedQuery({
+    queryKey: queryKeys.followGraph(pk, relayList, followerLimit),
+    queryFn: async () => {
+      if (!relayList.length) {
         return {
           pubkey: pk,
-          following,
-          followers,
-          followEvent,
-          relayHints: followEvent ? followRelayHints(followEvent) : new Map(),
+          following: [],
+          followers: [],
+          followEvent: null,
+          relayHints: new Map(),
         };
-      },
-      cacheMode: "cache-first",
-      staleTime: 30_000,
-    }),
-    async () => ({
-      pubkey: pk,
-      following: [],
-      followers: [],
-      followEvent: null,
-      relayHints: new Map(),
-    }),
-  );
+      }
+      // Author kind-3 data is a replaceable event. Keep this request separate
+      // from the expensive reverse `#p` lookup: several relays return an
+      // empty combined multi-filter response even when they have the
+      // profile's current contact list.
+      const [followEvent, followerEvents] = await Promise.all([
+        fetchReplaceable(pk, KIND_FOLLOW, {
+          relays: relayList,
+          forceRefresh: true,
+          includeViewerRelays: false,
+        }),
+        relayFetch(relayList, [{
+          kinds: [KIND_FOLLOW],
+          "#p": [pk],
+          limit: Math.max(1, Number(followerLimit) || 250),
+        }]),
+      ]);
+      const deduped = dedupeEventsByID([
+        ...(followEvent ? [followEvent] : []),
+        ...(Array.isArray(followerEvents) ? followerEvents : []),
+      ]);
+      if (deduped.length) await putEvents(deduped);
+      const following = followEvent ? followPubkeys(followEvent) : [];
+      const followers = uniqueNonEmpty(
+        deduped
+          .filter((event) => Number(event.kind) === KIND_FOLLOW)
+          .filter((event) => (event.tags || []).some((tag) => Array.isArray(tag) && tag[0] === "p" && normalizePubkey(tag[1]) === pk))
+          .map((event) => normalizePubkey(event.pubkey))
+          .filter((author) => author && author !== pk),
+      );
+      return {
+        pubkey: pk,
+        following,
+        followers,
+        followEvent,
+        relayHints: followEvent ? followRelayHints(followEvent) : new Map(),
+      };
+    },
+    cacheMode: "cache-first",
+    staleTime: 30_000,
+  });
 }
 
 export async function fetchDesktopProfileFollowGraph(pubkey) {
@@ -587,38 +573,27 @@ export async function fetchReplyCounts(noteIDs) {
   const ids = (noteIDs || []).map(canonicalHex64).filter(Boolean);
   if (!ids.length) return {};
   const local = await localReplyCounts(ids);
-  return withServerFallback(
-    async () => {
-      const relays = mergedReadRelays();
-      const out = Object.fromEntries(ids.map((id) => [id, 0]));
-      const localRows = await Promise.all(
-        ids.map(async (id) => ({ id, events: await eventsByTag("e", id, { kind: KIND_NOTE, limit: 200 }) })),
-      );
-      const missingIDs = [];
-      localRows.forEach(({ id, events }) => {
-        out[id] = events.length;
-        if (!events.length) missingIDs.push(id);
-      });
-      if (missingIDs.length) {
-        const fetched = await fetchETagEventsBatched(relays, missingIDs, {
-          kinds: [KIND_NOTE, 1111],
-          perEventLimit: 200,
-        });
-        await putEvents(fetched);
-        missingIDs.forEach((id) => {
-          out[id] = eventsMatchingReferencedID(fetched, id).length;
-        });
-      }
-      return mergeReplyCountMaps(out, local);
-    },
-    async () => {
-      const requestURL = new URL("/api/reply-counts", window.location.origin);
-      ids.forEach((id) => requestURL.searchParams.append("id", id));
-      const response = await fetchWithSession(requestURL.toString());
-      if (!response.ok) return mergeReplyCountMaps({}, local);
-      return mergeReplyCountMaps(await response.json(), local);
-    },
+  const relays = mergedReadRelays();
+  const out = Object.fromEntries(ids.map((id) => [id, 0]));
+  const localRows = await Promise.all(
+    ids.map(async (id) => ({ id, events: await eventsByTag("e", id, { kind: KIND_NOTE, limit: 200 }) })),
   );
+  const missingIDs = [];
+  localRows.forEach(({ id, events }) => {
+    out[id] = events.length;
+    if (!events.length) missingIDs.push(id);
+  });
+  if (missingIDs.length) {
+    const fetched = await fetchETagEventsBatched(relays, missingIDs, {
+      kinds: [KIND_NOTE, 1111],
+      perEventLimit: 200,
+    });
+    await putEvents(fetched);
+    missingIDs.forEach((id) => {
+      out[id] = eventsMatchingReferencedID(fetched, id).length;
+    });
+  }
+  return mergeReplyCountMaps(out, local);
 }
 
 export async function fetchReactionStats(noteIDs, viewerPubkey = "") {
@@ -626,58 +601,47 @@ export async function fetchReactionStats(noteIDs, viewerPubkey = "") {
   if (!ids.length) return {};
   const viewer = normalizePubkey(viewerPubkey);
   const local = await localReactionTotals(ids);
-  return withServerFallback(
-    async () => {
-      const relays = mergedReadRelays();
-      const localRows = await Promise.all(
-        ids.map(async (id) => ({ id, reactions: await eventsByTag("e", id, { kind: KIND_REACTION, limit: 500 }) })),
-      );
-      const rows = [];
-      const missingIDs = [];
-      localRows.forEach(({ id, reactions }) => {
-        if (reactions.length) {
-          rows.push({ id, reactions });
-        } else {
-          missingIDs.push(id);
-        }
-      });
-      if (missingIDs.length) {
-        const fetched = await fetchETagEventsBatched(relays, missingIDs, {
-          kinds: [KIND_REACTION],
-          perEventLimit: 500,
-        });
-        await putEvents(fetched);
-        missingIDs.forEach((id) => {
-          rows.push({ id, reactions: eventsMatchingReferencedID(fetched, id) });
-        });
-      }
-      const summarized = rows.map(({ id, reactions }) => {
-        let total = 0;
-        let viewerVote = "";
-        const byViewer = reactions
-          .filter((event) => normalizePubkey(event.pubkey) === viewer)
-          .sort((a, b) => Number(b.created_at) - Number(a.created_at));
-        if (byViewer[0]) {
-          viewerVote = String(byViewer[0].content || "").trim() === "-" ? "-" : "+";
-        }
-        for (const event of reactions) {
-          const content = String(event.content || "").trim();
-          if (content === "+" || content === "") total += 1;
-          else if (content === "-") total -= 1;
-        }
-        return { id, total, viewer: viewerVote };
-      });
-      const out = Object.fromEntries(summarized.map((row) => [row.id, { total: row.total, viewer: row.viewer }]));
-      return mergeReactionStatsMaps(out, local);
-    },
-    async () => {
-      const requestURL = new URL("/api/reaction-stats", window.location.origin);
-      ids.forEach((id) => requestURL.searchParams.append("id", id));
-      const response = await fetchWithSession(requestURL.toString());
-      if (!response.ok) return mergeReactionStatsMaps({}, local);
-      return mergeReactionStatsMaps(await response.json(), local);
-    },
+  const relays = mergedReadRelays();
+  const localRows = await Promise.all(
+    ids.map(async (id) => ({ id, reactions: await eventsByTag("e", id, { kind: KIND_REACTION, limit: 500 }) })),
   );
+  const rows = [];
+  const missingIDs = [];
+  localRows.forEach(({ id, reactions }) => {
+    if (reactions.length) {
+      rows.push({ id, reactions });
+    } else {
+      missingIDs.push(id);
+    }
+  });
+  if (missingIDs.length) {
+    const fetched = await fetchETagEventsBatched(relays, missingIDs, {
+      kinds: [KIND_REACTION],
+      perEventLimit: 500,
+    });
+    await putEvents(fetched);
+    missingIDs.forEach((id) => {
+      rows.push({ id, reactions: eventsMatchingReferencedID(fetched, id) });
+    });
+  }
+  const summarized = rows.map(({ id, reactions }) => {
+    let total = 0;
+    let viewerVote = "";
+    const byViewer = reactions
+      .filter((event) => normalizePubkey(event.pubkey) === viewer)
+      .sort((a, b) => Number(b.created_at) - Number(a.created_at));
+    if (byViewer[0]) {
+      viewerVote = String(byViewer[0].content || "").trim() === "-" ? "-" : "+";
+    }
+    for (const event of reactions) {
+      const content = String(event.content || "").trim();
+      if (content === "+" || content === "") total += 1;
+      else if (content === "-") total -= 1;
+    }
+    return { id, total, viewer: viewerVote };
+  });
+  const out = Object.fromEntries(summarized.map((row) => [row.id, { total: row.total, viewer: row.viewer }]));
+  return mergeReactionStatsMaps(out, local);
 }
 
 export async function fetchZapReceipts(noteIDs, { relays = [] } = {}) {
@@ -713,34 +677,25 @@ export async function fetchPollVotes(pollID, { relays = [] } = {}) {
 export async function fetchReactionsForNote(noteID) {
   const id = canonicalHex64(noteID);
   if (!id) return { reactions: [], truncated: false, limit: 0 };
-  return withServerFallback(
-    async () => {
-      const relays = readRelaysForViewer();
-      let reactions = await eventsByTag("e", id, { kind: KIND_REACTION, limit: 500 });
-      if (!reactions.length) {
-        reactions = await relayFetch(relays, [{ kinds: [KIND_REACTION], "#e": [id], limit: 500 }]);
-        await putEvents(reactions);
-      }
-      const pubkeys = reactions.map((event) => normalizePubkey(event.pubkey)).filter(Boolean);
-      const profiles = await fetchProfiles([...new Set(pubkeys)]);
-      const rows = reactions.map((event) => {
-        const pk = normalizePubkey(event.pubkey);
-        const profile = profiles[pk] || {};
-        const vote = String(event.content || "").trim() === "-" ? "down" : "up";
-        return {
-          pubkey: pk,
-          display_name: profile.display_name || profile.name || pk.slice(0, 12),
-          vote,
-        };
-      });
-      return { reactions: rows, truncated: false, limit: rows.length };
-    },
-    async () => {
-      const response = await fetchWithSession(`/api/reactions?note_id=${encodeURIComponent(id)}`);
-      if (!response.ok) throw new Error("reactions request failed");
-      return response.json();
-    },
-  );
+  const relays = readRelaysForViewer();
+  let reactions = await eventsByTag("e", id, { kind: KIND_REACTION, limit: 500 });
+  if (!reactions.length) {
+    reactions = await relayFetch(relays, [{ kinds: [KIND_REACTION], "#e": [id], limit: 500 }]);
+    await putEvents(reactions);
+  }
+  const pubkeys = reactions.map((event) => normalizePubkey(event.pubkey)).filter(Boolean);
+  const profiles = await fetchProfiles([...new Set(pubkeys)]);
+  const rows = reactions.map((event) => {
+    const pk = normalizePubkey(event.pubkey);
+    const profile = profiles[pk] || {};
+    const vote = String(event.content || "").trim() === "-" ? "down" : "up";
+    return {
+      pubkey: pk,
+      display_name: profile.display_name || profile.name || pk.slice(0, 12),
+      vote,
+    };
+  });
+  return { reactions: rows, truncated: false, limit: rows.length };
 }
 
 async function fetchServerOutboxPlans(authors = []) {

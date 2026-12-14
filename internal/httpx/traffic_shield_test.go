@@ -88,7 +88,7 @@ func TestTrafficShieldUsesStricterBotBucket(t *testing.T) {
 	}
 }
 
-func TestTrafficShieldBypassesSignedInAndStaticRequests(t *testing.T) {
+func TestTrafficShieldBypassesStaticRequests(t *testing.T) {
 	srv := &Server{
 		cfg:              config.Config{},
 		anonymousLimiter: newSearchLimiter(1, 0.001),
@@ -98,18 +98,6 @@ func TestTrafficShieldBypassesSignedInAndStaticRequests(t *testing.T) {
 	handler := srv.trafficShield(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
-
-	for _, path := range []string{"/thread/" + strings.Repeat("a", 64), "/thread/" + strings.Repeat("b", 64)} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.RemoteAddr = "203.0.113.12:1234"
-		req.Header.Set("User-Agent", "Mozilla/5.0")
-		req.Header.Set(headerViewerPubkey, strings.Repeat("f", 64))
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNoContent {
-			t.Fatalf("signed-in request %s status = %d, want 204", path, rec.Code)
-		}
-	}
 
 	for _, path := range []string{"/static/app.js", avatarPathPrefix + "abc"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -225,5 +213,57 @@ func TestClientRateKeyUsesEdgeViewerIPAndRejectsForwardedSpoofing(t *testing.T) 
 	req.Header.Del("X-Ptxt-Client-IP")
 	if got := clientRateKey(req); got != "198.51.100.20" {
 		t.Fatalf("forwarded fallback key = %q, want right-most proxy-observed address", got)
+	}
+}
+
+func TestTrafficShieldCapsSpoofedViewerRotationByIP(t *testing.T) {
+	srv := &Server{
+		cfg:              config.Config{},
+		anonymousLimiter: newSearchLimiter(2, 0.001),
+		botLimiter:       newSearchLimiter(100, 100),
+		viewerLimiter:    newSearchLimiter(100, 100),
+		metrics:          newAppMetrics(),
+	}
+	handler := srv.trafficShield(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	viewers := []string{strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)}
+	wants := []int{http.StatusNoContent, http.StatusNoContent, http.StatusTooManyRequests}
+	for i, viewer := range viewers {
+		req := httptest.NewRequest(http.MethodGet, "/thread/"+strings.Repeat("1", 64), nil)
+		req.RemoteAddr = "203.0.113.55:1234"
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		req.Header.Set(headerViewerPubkey, viewer)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != wants[i] {
+			t.Fatalf("request %d (viewer %s) status = %d, want %d", i+1, viewer[:6], rec.Code, wants[i])
+		}
+	}
+}
+
+func TestTrafficShieldRejectsMalformedViewerHeaderBypass(t *testing.T) {
+	srv := &Server{
+		cfg:              config.Config{},
+		anonymousLimiter: newSearchLimiter(1, 0.001),
+		botLimiter:       newSearchLimiter(100, 100),
+		viewerLimiter:    newSearchLimiter(100, 100),
+		metrics:          newAppMetrics(),
+	}
+	handler := srv.trafficShield(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	for i, want := range []int{http.StatusNoContent, http.StatusTooManyRequests} {
+		req := httptest.NewRequest(http.MethodGet, "/thread/"+strings.Repeat("2", 64), nil)
+		req.RemoteAddr = "203.0.113.66:1234"
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		req.Header.Set(headerViewerPubkey, "not-a-valid-pubkey")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("malformed viewer request %d status = %d, want %d", i+1, rec.Code, want)
+		}
 	}
 }

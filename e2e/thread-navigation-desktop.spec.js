@@ -77,12 +77,12 @@ test.describe("desktop thread navigation", () => {
 
       const card = page.locator(`#thread-focus #note-${fixture.root_id}`);
       await expect(card).toBeVisible();
-      await expect(card.locator("a[data-reply-action]")).toBeVisible();
+      await expect(card.locator("a[data-reply-action]:visible")).toBeVisible();
       await expect(card.locator(":scope > .ascii-card")).toContainText("[reply] ---+");
 
       const geometry = await card.evaluate((note) => {
         const column = note.closest(".feed-column");
-        const lines = Array.from(note.querySelectorAll(":scope > .ascii-card > .ascii-line"));
+        const lines = Array.from(note.querySelectorAll(":scope > .ascii-card .ascii-line")).filter((line) => line.getClientRects().length);
         const footer = lines.find((line) => line.textContent?.includes("[reply]"));
         const borderedBodyLines = lines.filter((line) => (line.textContent || "").trimEnd().endsWith("|"));
         const columnRight = column?.getBoundingClientRect().right || 0;

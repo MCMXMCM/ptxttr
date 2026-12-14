@@ -19,10 +19,9 @@ import { trustedHTMLFragment } from "./render-utils.js";
 import { linearThreadReplyEvents, resolveThreadView } from "./thread-view.js";
 import { applyThreadViewVisibilityFromPreference } from "./thread.js";
 import { canonicalHex64, normalizePubkey } from "./relay-utils.js";
-import { setAvatarImageSource } from "./avatar-cache.js";
+import { setAvatarImageSource } from "./render-utils.js";
 import { parsePollEvent } from "./poll.js";
 import { routeKind } from "./nav-routing.js";
-import { applyDestinationThreadTransition } from "./note-transition.js";
 import { createElement, createLink } from "./render-utils.js";
 import { createThreadComhead, createThreadParticipantMeta, createThreadReplyLink } from "./thread-render-helpers.js";
 import { ensureThreadRepliesHost } from "./thread-replies-host.js";
@@ -948,7 +947,6 @@ export function renderThreadIntoShell(root, bundle, profilesByPubkey, referenced
     if (existingFocus) existingFocus.replaceWith(focusSection);
     else column.append(focusSection);
   }
-  applyDestinationThreadTransition(root, selectedID);
 
   const repliesSection = root.querySelector(".thread-replies") || column;
   root.querySelector(".thread-rail-gap")?.remove();

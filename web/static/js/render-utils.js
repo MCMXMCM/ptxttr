@@ -41,3 +41,40 @@ export function trustedHTMLFragment(html) {
   template.innerHTML = String(html || "").trim();
   return template.content;
 }
+
+function normalizeAvatarURL(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.startsWith("data:") || raw.startsWith("blob:")) return raw;
+  try {
+    return new URL(raw, window.location.origin).href;
+  } catch {
+    return "";
+  }
+}
+
+export function setAvatarImageSource(img, avatarURL, { retryURL = undefined } = {}) {
+  if (!(img instanceof HTMLImageElement)) return;
+  const width = Number(img.getAttribute("width")) || img.clientWidth || img.naturalWidth || 0;
+  const height = Number(img.getAttribute("height")) || img.clientHeight || img.naturalHeight || width || 0;
+  if (width > 0 && !img.getAttribute("width")) img.setAttribute("width", `${width}`);
+  if (height > 0 && !img.getAttribute("height")) img.setAttribute("height", `${height}`);
+  if (!img.style.aspectRatio && width > 0 && height > 0) {
+    img.style.aspectRatio = `${width} / ${height}`;
+  }
+  if (!img.decoding) img.decoding = "async";
+  if (!img.loading) img.loading = "lazy";
+  const url = normalizeAvatarURL(avatarURL);
+  const previousURL = img.dataset.ptxtAvatarOriginalSrc || "";
+  if (previousURL !== url) delete img.dataset.ptxtAvatarRetryAttempted;
+  if (retryURL !== undefined) {
+    const retry = normalizeAvatarURL(retryURL);
+    if (retry && retry !== url) img.dataset.ptxtAvatarRetrySrc = retry;
+    else delete img.dataset.ptxtAvatarRetrySrc;
+  }
+  img.dataset.ptxtAvatarOriginalSrc = url;
+  if (!url) {
+    img.removeAttribute("src");
+    return;
+  }
+  if (img.getAttribute("src") !== url) img.src = url;
+}

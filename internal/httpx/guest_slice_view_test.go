@@ -9,7 +9,6 @@ import (
 
 func TestGuestSliceViewIsReplacedByNewGeneration(t *testing.T) {
 	srv, st := testServer(t)
-	srv.cfg.GuestSliceV2Enabled = true
 	ctx := context.Background()
 	first := strings.Repeat("a", 64)
 	second := strings.Repeat("b", 64)
@@ -49,7 +48,6 @@ func TestGuestSliceViewIsReplacedByNewGeneration(t *testing.T) {
 
 func TestGuestSliceViewPicksUpDebugAuthors(t *testing.T) {
 	srv, st := testServer(t)
-	srv.cfg.GuestSliceV2Enabled = true
 	srv.cfg.Debug = true
 	ctx := context.Background()
 	publishTestGuestSlice(t, st, strings.Repeat("a", 64), "", 7)
@@ -65,7 +63,6 @@ func TestGuestSliceViewPicksUpDebugAuthors(t *testing.T) {
 
 func TestGuestSliceViewKeepsThreadScopeForUnchangedTrust(t *testing.T) {
 	srv, st := testServer(t)
-	srv.cfg.GuestSliceV2Enabled = true
 	ctx := context.Background()
 	author := strings.Repeat("a", 64)
 	publishTestGuestSlice(t, st, author, "", 7)

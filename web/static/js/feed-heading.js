@@ -116,6 +116,7 @@ export function renderFeedHeadingMarkup(urlLike = window.location.href) {
       <div class="ascii-content">
         <div class="feed-heading-top">
           <div class="feed-heading-title-row">
+            <h1>Home</h1>
             <div class="feed-heading-controls">
               <label class="feed-sort-label">Sort
                 <select data-feed-sort-select>${sortOptionsMarkup(sort, loggedOut)}

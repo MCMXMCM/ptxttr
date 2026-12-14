@@ -1,8 +1,5 @@
-import { layoutWithLines, prepareWithSegments } from "../lib/pretext.js";
-
 let graphemeSegmenter = null;
 let useDoubleWideCells = true;
-const preparedTextCache = new Map();
 const fontMetricsCache = new Map();
 let asciiMeasureNode = null;
 
@@ -175,23 +172,6 @@ export function measureCellWidthFromPre(pre, fontMeta = null) {
   return Number.isFinite(measured) && measured > 0 ? measured : meta.lineHeight * 0.6;
 }
 
-function preparedCacheKey(text, fontMeta) {
-  return `${fontMeta.font}|${fontMeta.letterSpacing}|${text}`;
-}
-
-function getPreparedText(text, fontMeta) {
-  const key = preparedCacheKey(text, fontMeta);
-  let prepared = preparedTextCache.get(key);
-  if (!prepared) {
-    prepared = prepareWithSegments(String(text || ""), fontMeta.font, {
-      whiteSpace: "pre-wrap",
-      letterSpacing: fontMeta.letterSpacing || 0,
-    });
-    preparedTextCache.set(key, prepared);
-  }
-  return prepared;
-}
-
 function wrapTextFallback(text, width) {
   const out = [];
   const paragraphs = String(text || "").trim().split("\n");
@@ -225,21 +205,12 @@ function wrapTextFallback(text, width) {
 }
 
 /**
- * Wrap plain body text into fixed-width monospace column lines using Pretext.
+ * Wrap plain body text into fixed-width monospace column lines.
  * Returns string[] suitable for ASCII box rows.
  */
-export function wrapAsciiBody(text, columns, fontMeta = null) {
+export function wrapAsciiBody(text, columns) {
   const width = Math.max(1, Number(columns) || 1);
-  if (!fontMeta?.font) return wrapTextFallback(text, width);
-  try {
-    const prepared = getPreparedText(text, fontMeta);
-    const maxWidthPx = Math.max(1, width * fontMeta.cellWidth);
-    const { lines } = layoutWithLines(prepared, maxWidthPx, fontMeta.lineHeight || 18);
-    if (!lines?.length) return wrapTextFallback(text, width);
-    return lines.map((line) => takeColumns(line.text, width));
-  } catch {
-    return wrapTextFallback(text, width);
-  }
+  return wrapTextFallback(text, width);
 }
 
 export function layoutGlyphsFromLines(lines, meta, noteID, role, rowOffset, layout) {
@@ -279,6 +250,5 @@ export function columnsFromPixelWidth(widthPx, cellWidth) {
 }
 
 export function clearAsciiLayoutCache() {
-  preparedTextCache.clear();
   fontMetricsCache.clear();
 }

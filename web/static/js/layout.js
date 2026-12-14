@@ -26,7 +26,7 @@ import {
   setWebOfTrustDepthPref,
   setWebOfTrustEnabledPref,
 } from "./sort-prefs.js";
-import { setAvatarImageSource } from "./avatar-cache.js";
+import { setAvatarImageSource } from "./render-utils.js";
 import { initRetroLoaders } from "./retro-loader.js";
 import { initDesktopStorage } from "./desktop-storage.js";
 import { desktopModeEnabled } from "./viewer-defaults.js";
@@ -319,7 +319,7 @@ export function initLayoutUI(root = document) {
   wireAvatarImageFallbacks(root);
   bindMobileMenu(root);
   bindMobileAppNavHeight();
-	if (normalizedPubkey()) {
+	if (normalizedPubkey() || root.querySelector("[data-relay-preferences-form]")) {
 		void import("./mutations.js").then(({ initMutations }) => initMutations(root));
 	}
   bindTrendingTimeframe(root);
@@ -419,7 +419,7 @@ function bindMobileMenu(root) {
 }
 
 async function maybeHydrateTrendingSidebar(root) {
-	if (document.body?.dataset?.guestV2) return;
+	if (document.body?.dataset?.guestDocument) return;
   const target = root.querySelector("[data-trending-target]");
   if (!target) return;
   const { directRelaysEnabled } = await import("./relay-config.js");
@@ -482,9 +482,9 @@ function bindFeedSortSelect(root) {
 		}));
     },
     refresh: (value) => {
-      // Guest-v2 deliberately omits the full document router. A real request
+      // Guest deliberately omits the full document router. A real request
       // lets the server return the already-generated snapshot for this sort.
-      if (document.body?.dataset?.guestV2 && !normalizedPubkey()) {
+      if (document.body?.dataset?.guestDocument && !normalizedPubkey()) {
         window.location.assign(guestFeedSortDocumentHref(window.location.href, value));
         return;
       }
@@ -766,8 +766,9 @@ function bindFeedWebOfTrustControls(root) {
     window.addEventListener("ptxt:web-of-trust-changed", (event) => {
       const enabled = event.detail?.enabled ?? getWebOfTrustEnabledPref();
       const depth = event.detail?.depth ?? getWebOfTrustDepthPref();
+      const signedIn = Boolean(normalizedPubkey());
       document.querySelectorAll("[data-feed-wot-controls]").forEach((control) => {
-        control.hidden = !enabled;
+        control.hidden = !enabled || !signedIn;
         control.dataset.wotDepth = `${normalizeWebOfTrustDepth(depth)}`;
         const depthSelect = control.querySelector("[data-feed-wot-depth-select]");
         if (depthSelect) depthSelect.value = `${normalizeWebOfTrustDepth(depth)}`;
@@ -778,5 +779,11 @@ function bindFeedWebOfTrustControls(root) {
 
 if (!initialized) {
   initialized = true;
+  document.addEventListener("error", (event) => {
+    if (event.target instanceof HTMLImageElement) event.target.closest(".read-thumb")?.remove();
+  }, true);
+  document.querySelectorAll(".read-thumb img").forEach((img) => {
+    if (img.complete && img.currentSrc && !img.naturalWidth) img.closest(".read-thumb")?.remove();
+  });
   initLayoutUI(document);
 }

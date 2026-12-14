@@ -578,7 +578,9 @@ function notificationLead(item, profile) {
 function renderToolbar(root, display) {
   const toolbar = root.querySelector("[data-notifications-toolbar]");
   if (!(toolbar instanceof HTMLElement)) return;
+  toolbar.hidden = !notificationsState.viewerPubkey;
   toolbar.replaceChildren();
+  if (toolbar.hidden) return;
 
   const chips = document.createElement("div");
   chips.className = "notifications-filter-bar";

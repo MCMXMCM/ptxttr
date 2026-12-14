@@ -1,8 +1,6 @@
 {{define "home"}}
 {{template "document_start" .}}
 {{template "feed_app_route" .}}
-{{if not .GuestSliceV2}}<script type="module" src="{{assetPath .AssetBasePath "/static/js/feed.js"}}"></script>
-<script type="module" src="{{assetPath .AssetBasePath "/static/js/layout.js"}}"></script>{{end}}
 {{template "document_end" .}}
 {{end}}
 {{define "feed_app_route"}}
@@ -77,14 +75,14 @@
         </div>
         {{if .DefaultFeed}}
           {{if eq .FeedSort "recent"}}
-            <p class="muted feed-heading-summary">{{if .WebOfTrustEnabled}}Showing chronological notes from within {{.WebOfTrustDepth}} degrees of separation seeded from {{.LoggedOutWOTSeedDisplayName}}'s following list.{{else}}Showing the latest notes from the cache server.{{end}} <a href="/login">Login</a> to use Web of Trust filtering with your own following list.</p>
+            <p class="muted feed-heading-summary">{{if .WebOfTrustEnabled}}Showing chronological notes from within {{.WebOfTrustDepth}} degree{{if ne .WebOfTrustDepth 1}}s{{end}} of separation seeded from {{.LoggedOutWOTSeedDisplayName}}'s following list.{{else}}Showing the latest notes from the cache server.{{end}} <a href="/login">Login</a> to use Web of Trust filtering with your own following list.</p>
           {{else if eq .FeedSort "trend24h"}}
             <p class="muted feed-heading-summary">Showing 1-day trending notes and reposts.{{if .WebOfTrustEnabled}} Web of Trust is enabled and seeded from {{.LoggedOutWOTSeedDisplayName}}'s following list.{{end}} <a href="/login">Login</a> to use Web of Trust filtering with your own following list.</p>
           {{else}}
             <p class="muted feed-heading-summary">Showing 7-day trending notes and reposts.{{if .WebOfTrustEnabled}} Web of Trust is enabled and seeded from {{.LoggedOutWOTSeedDisplayName}}'s following list.{{end}} <a href="/login">Login</a> to use Web of Trust filtering with your own following list.</p>
           {{end}}
         {{else if .WebOfTrustEnabled}}
-          <p class="muted feed-heading-summary">Showing notes from within {{.WebOfTrustDepth}} degrees of separation in your follow graph.</p>
+          <p class="muted feed-heading-summary">Showing notes from within {{.WebOfTrustDepth}} degree{{if ne .WebOfTrustDepth 1}}s{{end}} of separation in your follow graph.</p>
         {{else}}
           <p class="muted feed-heading-summary">Showing notes from your follow list.</p>
         {{end}}

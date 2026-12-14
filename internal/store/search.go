@@ -54,7 +54,8 @@ const (
 	SearchMaxTokenRunes = 32
 )
 
-// SearchNoteSummaries ranks matches by FTS bm25 then recency with tuple paging.
+// SearchNoteSummaries matches FTS terms and orders by recency so tuple keyset
+// pagination (created_at, id) stays strictly monotonic across pages.
 func (s *Store) SearchNoteSummaries(ctx context.Context, query SearchNotesQuery) (SearchNotesResult, error) {
 	result := SearchNotesResult{}
 	kinds := uniqueKinds(query.Kinds)
@@ -84,7 +85,7 @@ func (s *Store) SearchNoteSummaries(ctx context.Context, query SearchNotesQuery)
 		AND e.kind IN (%s)
 		%s
 		AND (e.created_at < ? OR (e.created_at = ? AND e.id < ?))
-		ORDER BY bm25(events_fts), e.created_at DESC, e.id DESC
+		ORDER BY e.created_at DESC, e.id DESC
 		LIMIT ?`, placeholders(len(kinds)), authorFilterClause(authors))
 	args := make([]any, 0, 1+len(kinds)+len(authors)+4)
 	args = append(args, query.Text.Match)
@@ -252,7 +253,7 @@ func (s *Store) SearchProfiles(ctx context.Context, query SearchProfilesQuery) (
 		rows, err := s.db.QueryContext(ctx, `
 			SELECT pc.pubkey
 			FROM profiles_cache pc
-			WHERE lower(pc.pubkey) = ?
+			WHERE pc.pubkey = ?
 			ORDER BY pc.last_seen_at DESC, pc.created_at DESC, pc.pubkey ASC
 			LIMIT ?`, exactHex, limit)
 		if err != nil {
@@ -276,12 +277,12 @@ func (s *Store) SearchProfiles(ctx context.Context, query SearchProfilesQuery) (
 		SELECT pc.pubkey
 		FROM profiles_cache pc
 		WHERE (
-			(? != '' AND lower(pc.pubkey) = ?)
+			(? != '' AND pc.pubkey = ?)
 			OR pc.rowid IN (SELECT rowid FROM fts_matches)
 		)
 		ORDER BY
 			CASE
-				WHEN (? != '' AND lower(pc.pubkey) = ?) THEN 0
+				WHEN (? != '' AND pc.pubkey = ?) THEN 0
 				WHEN lower(pc.pubkey) LIKE ?
 					OR lower(COALESCE(pc.display_name, '')) LIKE ?
 					OR lower(COALESCE(pc.name, '')) LIKE ?

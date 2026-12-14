@@ -28,9 +28,4 @@ await Promise.all([
     entryPoints: [path.join(root, "node_modules", "@tanstack", "query-core", "build", "modern", "index.js")],
     outfile: path.join(outdir, "query-core.js"),
   }),
-  esbuild.build({
-    ...shared,
-    entryPoints: [path.join(root, "node_modules", "@chenglou", "pretext", "dist", "layout.js")],
-    outfile: path.join(outdir, "pretext.js"),
-  }),
 ]);

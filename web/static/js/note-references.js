@@ -354,7 +354,7 @@ export function enrichNoteShell(container, event, referencedByID, profilesByPubk
       ? "[reposted note unavailable on current relays]"
       : "";
   if (refMode === "quote" || refMode === "repost") {
-    appendReferenceTemplate(container, refText);
+    appendReferenceTemplate(container, refText, profilesByPubkey);
   }
 
   const map =

@@ -58,9 +58,6 @@ func (s *Server) renderFeedRoute(w http.ResponseWriter, r *http.Request) {
 	var data FeedPageData
 	if s.shouldDeferGuestLoggedOutFeedFirstPage(req) {
 		data = s.homeFeedShellPageData(r.Context(), req)
-		if len(data.Feed) == 0 {
-			s.scheduleGuestFeedFragmentWarm(req)
-		}
 	} else {
 		data = s.feedData(r.Context(), req)
 	}
@@ -112,7 +109,7 @@ func (s *Server) feedRequestFromHTTP(r *http.Request) feedRequest {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	s.renderAppShell(w, r, "Login", "login", false)
+	s.renderAppShell(w, r, "Login", "login")
 }
 
 func (s *Server) handleReads(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +136,7 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 	}
 	relays := s.requestRelays(r)
 	event := s.eventByIDEx(r.Context(), id, relays, true)
-	if event == nil {
+	if event == nil || event.Kind != nostrx.KindLongForm {
 		s.renderReadNotFound(w, r, "Read not found", "No long-form note with this id was found in the local cache or on the relays you selected.")
 		return
 	}
@@ -157,7 +154,6 @@ func (s *Server) renderReadNotFound(w http.ResponseWriter, r *http.Request, head
 		ErrorPanelCopy: ErrorPanelCopy{
 			Heading:          heading,
 			Message:          message,
-			AppShellClass:    "app-shell reads-shell",
 			MainSectionClass: "feed-column reads-column read-detail-column route-error-column",
 			ShowReadsBack:    true,
 		},
@@ -214,16 +210,15 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 	data := AboutPageData{
 		BasePageData: s.basePageData(r, "About", "about", "feed-shell"),
 	}
-	data.HideTrendingRail = true
 	s.render(w, "about", data)
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
-	s.renderAppShell(w, r, "Settings", "settings", true)
+	s.renderAppShell(w, r, "Settings", "settings")
 }
 
 func (s *Server) handleEditProfile(w http.ResponseWriter, r *http.Request) {
-	s.renderAppShell(w, r, "Edit profile", "settings", true)
+	s.renderAppShell(w, r, "Edit profile", "settings")
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -263,22 +258,7 @@ func (s *Server) handleTrending(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRelays(w http.ResponseWriter, r *http.Request) {
-	relays := s.requestRelays(r)
-	data := RelaysPageData{
-		BasePageData: s.basePageData(r, "Relays", "relays", "feed-shell"),
-		Relays:       relays,
-	}
-	var suggested []string
-	if pubkey, err := nostrx.DecodeIdentifier(viewerFromRequest(r)); err == nil {
-		if !s.shareServerMode() {
-			s.refreshAuthor(r.Context(), pubkey, relays)
-		}
-		suggested = s.userRelays(r.Context(), pubkey)
-	}
-	statuses, _ := s.store.RelayStatuses(r.Context())
-	data.RelayStatuses = statuses
-	data.SuggestedRelays = suggested
-	s.renderAppShell(w, r, "Relays", "relays", true)
+	s.renderAppShell(w, r, "Relays", "relays")
 }
 
 func normalizedViewerPubkey(raw string) string {

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"sync"
 	"sync/atomic"
 
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -14,13 +13,11 @@ type sidecarMetricSink func(name string, delta int64)
 // paths that used to live in bbolt. SQLite remains authoritative; entries are
 // invalidated on explicit checklist paths (purge* / invalidate*).
 type sidecarCaches struct {
-	mu sync.Mutex
-
 	relay   *lru.Cache[string, RelayHintSet]
 	profile *lru.Cache[string, ProfileSummary]
 	reply   *lru.Cache[string, ReplyStat]
 
-	sink sidecarMetricSink
+	sink atomic.Pointer[sidecarMetricSink]
 
 	relayHits     atomic.Uint64
 	relayMisses   atomic.Uint64
@@ -37,32 +34,33 @@ func newSidecarCaches(size int, sink sidecarMetricSink) *sidecarCaches {
 	relay, _ := lru.New[string, RelayHintSet](size)
 	profile, _ := lru.New[string, ProfileSummary](size)
 	reply, _ := lru.New[string, ReplyStat](size)
-	return &sidecarCaches{
+	sc := &sidecarCaches{
 		relay:   relay,
 		profile: profile,
 		reply:   reply,
-		sink:    sink,
 	}
+	sc.SetSink(sink)
+	return sc
 }
 
 func (c *sidecarCaches) SetSink(sink sidecarMetricSink) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sink = sink
+	if sink == nil {
+		c.sink.Store(nil)
+		return
+	}
+	fn := sink
+	c.sink.Store(&fn)
 }
 
 func (c *sidecarCaches) emit(name string) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	fn := c.sink
-	c.mu.Unlock()
-	if fn != nil {
-		fn(name, 1)
+	if fn := c.sink.Load(); fn != nil && *fn != nil {
+		(*fn)(name, 1)
 	}
 }
 
@@ -70,9 +68,7 @@ func (c *sidecarCaches) getRelay(pubkey string) (RelayHintSet, bool) {
 	if c == nil {
 		return RelayHintSet{}, false
 	}
-	c.mu.Lock()
 	v, ok := c.relay.Get(pubkey)
-	c.mu.Unlock()
 	if ok {
 		c.relayHits.Add(1)
 		c.emit("sidecar.relay_hint.hit")
@@ -98,10 +94,7 @@ func (c *sidecarCaches) getRelayMulti(keys []string) (map[string]RelayHintSet, [
 		if k == "" {
 			continue
 		}
-		c.mu.Lock()
-		v, ok := c.relay.Get(k)
-		c.mu.Unlock()
-		if ok {
+		if v, ok := c.relay.Get(k); ok {
 			c.relayHits.Add(1)
 			c.emit("sidecar.relay_hint.hit")
 			out[k] = v
@@ -118,8 +111,6 @@ func (c *sidecarCaches) putRelayMulti(m map[string]RelayHintSet) {
 	if c == nil || len(m) == 0 {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for k, v := range m {
 		if k == "" {
 			continue
@@ -143,10 +134,7 @@ func (c *sidecarCaches) getProfile(keys []string) (map[string]ProfileSummary, []
 		if k == "" {
 			continue
 		}
-		c.mu.Lock()
-		v, ok := c.profile.Get(k)
-		c.mu.Unlock()
-		if ok {
+		if v, ok := c.profile.Get(k); ok {
 			c.profileHits.Add(1)
 			c.emit("sidecar.profile.hit")
 			out[k] = v
@@ -163,8 +151,6 @@ func (c *sidecarCaches) putProfileMulti(m map[string]ProfileSummary) {
 	if c == nil || len(m) == 0 {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for k, v := range m {
 		if k == "" {
 			continue
@@ -188,10 +174,7 @@ func (c *sidecarCaches) getReply(keys []string) (map[string]ReplyStat, []string)
 		if k == "" {
 			continue
 		}
-		c.mu.Lock()
-		v, ok := c.reply.Get(k)
-		c.mu.Unlock()
-		if ok {
+		if v, ok := c.reply.Get(k); ok {
 			c.replyHits.Add(1)
 			c.emit("sidecar.reply_stat.hit")
 			out[k] = v
@@ -208,8 +191,6 @@ func (c *sidecarCaches) putReplyMulti(m map[string]ReplyStat) {
 	if c == nil || len(m) == 0 {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for k, v := range m {
 		if k == "" {
 			continue
@@ -222,8 +203,6 @@ func (c *sidecarCaches) purgeRelay() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.relay.Purge()
 }
 
@@ -231,8 +210,6 @@ func (c *sidecarCaches) purgeProfile() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.profile.Purge()
 }
 
@@ -240,8 +217,6 @@ func (c *sidecarCaches) purgeReply() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.reply.Purge()
 }
 
@@ -249,8 +224,6 @@ func (c *sidecarCaches) purgeAll() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.relay.Purge()
 	c.profile.Purge()
 	c.reply.Purge()
@@ -260,8 +233,6 @@ func (c *sidecarCaches) invalidateRelayKeys(pubkeys []string) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, k := range pubkeys {
 		if k == "" {
 			continue
@@ -274,8 +245,6 @@ func (c *sidecarCaches) invalidateProfileKeys(pubkeys []string) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, k := range pubkeys {
 		if k == "" {
 			continue
@@ -288,8 +257,6 @@ func (c *sidecarCaches) invalidateReplyKeys(noteIDs []string) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, k := range noteIDs {
 		if k == "" {
 			continue

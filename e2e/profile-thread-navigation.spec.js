@@ -8,10 +8,11 @@ import {
   REPLY_AUTHOR_PK,
   REPLY_ID,
   ROOT_ID,
+  VIEWER_PK,
   buildOlderProfileNoteFixture,
   buildThreadFixture,
 } from "./helpers/nostr-fixtures.js";
-import { installRelayNativeE2E, navigateToThreadFromFeed } from "./helpers/mock-nostr-relay.js";
+import { installMockNostrRelay, installRelayNativeE2E, navigateToThreadFromFeed } from "./helpers/mock-nostr-relay.js";
 
 test.describe("profile note thread navigation", () => {
   test("profile posts expose canonical thread document links once rendered", async ({ page, request }) => {
@@ -169,14 +170,22 @@ test.describe("profile note thread navigation", () => {
     await expect(page).toHaveURL(/\/$/);
   });
 
-  test("feed to profile navigation reuses the rendered identity before canonical data finishes", async ({ page, request }) => {
+  test("signed-in feed to profile navigation reuses the rendered identity before canonical data finishes", async ({ page, request }) => {
     const seed = await request.post(`/debug/seed-note?id=${ROOT_ID}&pubkey=${AUTHOR_PK}`);
     expect(seed.ok()).toBeTruthy();
 
     const knownAvatar = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
     const knownNpub = nip19.npubEncode(AUTHOR_PK);
+    await installMockNostrRelay(page, { events: [] });
+    await page.addInitScript((pubkey) => {
+      document.addEventListener("page:load", (event) => {
+        if (event.detail?.route === "feed") document.body.dataset.testFeedReady = "1";
+      });
+      localStorage.setItem("ptxt_relays", JSON.stringify(["wss://mock.ptxt.test"]));
+      localStorage.setItem("ptxt_nostr_session", JSON.stringify({ method: "readonly", pubkey }));
+    }, VIEWER_PK);
     await page.goto("/feed");
-    await page.locator("[data-feed-heading]").waitFor({ state: "visible" });
+    await expect(page.locator("body")).toHaveAttribute("data-test-feed-ready", "1");
     await page.evaluate(({ pubkey, avatar }) => {
       const card = document.createElement("article");
       card.className = "note";

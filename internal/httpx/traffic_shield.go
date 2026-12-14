@@ -26,13 +26,8 @@ var expensiveAnonymousPrefixes = []string{
 	"/api/profiles",
 	"/api/thread-preview",
 	"/api/thread-telemetry",
-	"/api/reply-counts",
 	"/api/reaction-stats",
-	"/api/reactions",
 	"/api/avatar-meta",
-	"/api/events",
-	"/api/relay-insight",
-	"/api/share-preview",
 }
 
 var optionalAnonymousPrefixes = []string{
@@ -41,10 +36,7 @@ var optionalAnonymousPrefixes = []string{
 	"/api/thread-telemetry",
 	"/api/thread-preview",
 	"/api/profiles",
-	"/api/reply-counts",
 	"/api/reaction-stats",
-	"/api/reactions",
-	"/api/share-preview",
 }
 
 var botUserAgentNeedles = []string{
@@ -82,31 +74,22 @@ func (s *Server) trafficShield(next http.Handler) http.Handler {
 			s.writeShielded(w, "bot")
 			return
 		}
-		// The legacy `?pubkey=` parameter is also used as a resource identifier
-		// by APIs such as avatar-meta. Only the explicit viewer header proves a
-		// signed-in request at the abuse-protection boundary.
-		viewer := strings.TrimSpace(r.Header.Get(headerViewerPubkey))
-		if viewer == "" {
-			limiter := s.anonymousLimiter
-			scope := "anonymous"
-			if optionalAnonymousRequest(r) && s.anonymousOptionalLimiter != nil {
-				limiter = s.anonymousOptionalLimiter
-				scope = "anonymous_optional"
-			}
-			if limiter != nil && !limiter.allow(time.Now(), "anon:"+key) {
-				s.writeShielded(w, scope)
-				return
-			}
+		// A viewer header selects personalization, but does not authenticate the
+		// caller. All expensive requests share their IP's route/optional budget.
+		now := time.Now()
+		limiter := s.anonymousLimiter
+		scope := "anonymous"
+		if optionalAnonymousRequest(r) && s.anonymousOptionalLimiter != nil {
+			limiter = s.anonymousOptionalLimiter
+			scope = "anonymous_optional"
 		}
-		if viewer != "" {
-			viewerKey := normalizeViewerKey(viewer)
-			if viewerKey == "" {
-				viewerKey = viewer
-			}
-			if !s.viewerLimiter.allow(time.Now(), "viewer:"+viewerKey) {
-				s.writeShielded(w, "viewer")
-				return
-			}
+		if !limiter.allow(now, "anon:"+key) {
+			s.writeShielded(w, scope)
+			return
+		}
+		if viewer := normalizeViewerKey(strings.TrimSpace(r.Header.Get(headerViewerPubkey))); viewer != "" && !s.viewerLimiter.allow(now, "viewer:"+viewer) {
+			s.writeShielded(w, "viewer")
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -144,10 +127,6 @@ func shouldShieldRequest(r *http.Request) bool {
 		}
 	}
 	return false
-}
-
-func anonymousRequest(r *http.Request) bool {
-	return strings.TrimSpace(viewerFromRequest(r)) == ""
 }
 
 func isBotLikeRequest(r *http.Request) bool {
@@ -210,7 +189,7 @@ func (s *Server) writeShielded(w http.ResponseWriter, scope string) {
 	if s != nil && s.metrics != nil {
 		s.metrics.Add("traffic_shield."+scope, 1)
 	}
-	w.Header().Set("Cache-Control", "public, max-age=30, s-maxage=60")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Retry-After", "10")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusTooManyRequests)

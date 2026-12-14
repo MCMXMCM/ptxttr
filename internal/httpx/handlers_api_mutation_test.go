@@ -145,62 +145,6 @@ func TestHandleEventsReactionPublishesAndPersistsKind7(t *testing.T) {
 	}
 }
 
-func TestHandleReactionsAPI_ReturnsReactors(t *testing.T) {
-	srv, st := mutationTestServer(t)
-	ctx := context.Background()
-	root := signedMutationEvent(t, nostrx.KindTextNote, "root for reactions api", nil)
-	if err := st.SaveEvent(ctx, root); err != nil {
-		t.Fatal(err)
-	}
-	react := signedMutationEvent(t, nostrx.KindReaction, "+", [][]string{
-		{"e", root.ID},
-		{"p", root.PubKey},
-		{"k", "1"},
-	})
-	if err := st.SaveEvent(ctx, react); err != nil {
-		t.Fatal(err)
-	}
-
-	req := httptest.NewRequest(http.MethodGet, "/api/reactions?note_id="+root.ID, nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	var payload struct {
-		Reactions []struct {
-			Pubkey      string `json:"pubkey"`
-			DisplayName string `json:"display_name"`
-			Vote        string `json:"vote"`
-		} `json:"reactions"`
-		Truncated bool `json:"truncated"`
-		Limit     int  `json:"limit"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("json: %v", err)
-	}
-	if payload.Truncated || len(payload.Reactions) != 1 {
-		t.Fatalf("reactions = %#v", payload)
-	}
-	if payload.Limit != store.MaxReactionReactorsList {
-		t.Fatalf("limit = %d, want %d", payload.Limit, store.MaxReactionReactorsList)
-	}
-	if payload.Reactions[0].Pubkey != react.PubKey || payload.Reactions[0].Vote != "up" {
-		t.Fatalf("row = %#v", payload.Reactions[0])
-	}
-}
-
-func TestHandleReactionsAPI_NotFound(t *testing.T) {
-	srv, _ := mutationTestServer(t)
-	missing := strings.Repeat("f", 64)
-	req := httptest.NewRequest(http.MethodGet, "/api/reactions?note_id="+missing, nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404: %s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestHandleEventsReactionAcceptsUppercaseHexInTags(t *testing.T) {
 	srv, st := mutationTestServer(t)
 	relay := mutationRelayServer(t, true, "saved")

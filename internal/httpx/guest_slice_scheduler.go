@@ -43,7 +43,7 @@ var guestRefreshTiers = []guestRefreshTier{
 }
 
 func (s *Server) runGuestSliceScheduler() {
-	if s == nil || s.store == nil || s.nostr == nil || !s.cfg.GuestSliceV2Enabled {
+	if s == nil || s.store == nil || s.nostr == nil {
 		return
 	}
 	interval := s.cfg.GuestSliceInterval
@@ -58,7 +58,7 @@ func (s *Server) runGuestSliceScheduler() {
 		ctx, cancel := context.WithTimeout(s.ctx, budget)
 		defer cancel()
 		s.tryRunMaintenanceWork(maintenanceLaneSeed, func() {
-			s.runWithRelayWriteBudget(ctx, "crawler.guest_slice_v2", func() {
+			s.runWithRelayWriteBudget(ctx, "crawler.guest_slice", func() {
 				if err := s.buildGuestSliceGeneration(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 					if errors.Is(err, store.ErrGuestSliceNotReady) {
 						s.metrics.Add("guest_slice.publish_incomplete", 1)
@@ -425,8 +425,9 @@ func (s *Server) lookUpGuestSliceGaps(ctx context.Context, seed string, round in
 		}
 	}
 	found := 0
+	var fetched map[string]*nostrx.Event
 	if len(missing) > 0 {
-		fetched := s.eventsByID(ctx, missing, relays)
+		fetched = s.eventsByID(ctx, missing, relays)
 		for _, id := range missing {
 			if fetched[id] != nil {
 				found++
@@ -436,6 +437,9 @@ func (s *Server) lookUpGuestSliceGaps(ctx context.Context, seed string, round in
 	replyPages := 0
 	for _, id := range readiness.MissingReplyPages {
 		root := stored[id]
+		if root == nil && fetched != nil {
+			root = fetched[id]
+		}
 		if root == nil || replyPages >= guestSliceLookupReplyPages || ctx.Err() != nil {
 			continue
 		}
@@ -505,7 +509,6 @@ func guestSliceMissingSample(readiness store.GuestSliceReadiness) string {
 // pages are keyed by their cohort, so the origin caches are flushed only when
 // the published trust list changed.
 func (s *Server) finishGuestSlicePublish(ctx context.Context, seed string, trustChanged bool) {
-	_, _ = s.store.DeleteNonDirectSeedContacts(ctx, seed, defaultLoggedOutPinnedPubkeys())
 	s.invalidateResolvedViewerAuthors(seed)
 	if trustChanged {
 		s.guestFeedCache.reset()
@@ -670,7 +673,7 @@ func (s *Server) refreshGuestNIP05(ctx context.Context, profiles map[string]stor
 }
 
 func (s *Server) runGuestWALMonitor() {
-	if s == nil || s.store == nil || !s.cfg.GuestSliceV2Enabled {
+	if s == nil || s.store == nil {
 		return
 	}
 	ticker := time.NewTicker(time.Minute)

@@ -242,7 +242,7 @@ async function verifyNIP05(node) {
     node.dataset.nip05Status = serverStatus;
     return;
 	}
-	if (document.body?.dataset?.guestV2) {
+	if (document.body?.dataset?.guestDocument) {
 		node.dataset.nip05Loaded = "1";
 		node.dataset.nip05Status = "unknown";
 		applyNIP05Status(statusNode, "unknown");

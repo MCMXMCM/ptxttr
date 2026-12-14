@@ -253,13 +253,89 @@ func (s *Server) fetchAvatar(ctx context.Context, upstream string) (avatarEntry,
 	return avatarEntry{}, lastErr
 }
 
+var errAvatarBlockedHost = errors.New("avatar: blocked private or local host")
+
+// isBlockedAvatarIP reports whether ip points to a non-public address that the
+// server-side avatar proxy must never dial (loopback, RFC1918, link-local /
+// cloud metadata 169.254.0.0/16, CGNAT 100.64.0.0/10, ULA, unspecified, multicast).
+func isBlockedAvatarIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true // RFC 6598 CGNAT
+		}
+		if ip4[0] == 0 {
+			return true // 0.0.0.0/8 "this host"
+		}
+		ip = ip4
+	}
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified()
+}
+
+func safeAvatarTransport() *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:   avatarFetchTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+	return &http.Transport{
+		Proxy:               nil,
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: 5 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, errAvatarBlockedHost
+			}
+			var allowed []net.IPAddr
+			for _, ipAddr := range ips {
+				if isBlockedAvatarIP(ipAddr.IP) {
+					return nil, errAvatarBlockedHost
+				}
+				allowed = append(allowed, ipAddr)
+			}
+			var lastErr error
+			for _, ipAddr := range allowed {
+				target := net.JoinHostPort(ipAddr.IP.String(), port)
+				conn, dialErr := dialer.DialContext(ctx, network, target)
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		},
+	}
+}
+
 func (s *Server) fetchAvatarOnce(ctx context.Context, upstream string) (avatarEntry, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, avatarFetchTimeout)
 	defer cancel()
+	var transport http.RoundTripper
+	if !s.allowPrivateAvatarHosts {
+		transport = safeAvatarTransport()
+	}
 	client := &http.Client{
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= avatarMaxRedirects {
 				return errors.New("avatar: too many redirects")
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errors.New("avatar: unsupported scheme")
 			}
 			return nil
 		},
@@ -315,6 +391,9 @@ func (e *avatarUpstreamHTTPError) Error() string {
 }
 
 func isAvatarFetchRetryable(err error) bool {
+	if errors.Is(err, errAvatarBlockedHost) {
+		return false
+	}
 	var up *avatarUpstreamHTTPError
 	if errors.As(err, &up) {
 		return up.Code == http.StatusTooManyRequests || (up.Code >= 500 && up.Code <= 504)
@@ -333,6 +412,9 @@ func isAvatarFetchRetryable(err error) bool {
 func avatarFetchErrClass(err error) string {
 	if err == nil {
 		return "none"
+	}
+	if errors.Is(err, errAvatarBlockedHost) {
+		return "ssrf_blocked"
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"

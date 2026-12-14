@@ -200,7 +200,8 @@ function bindLoginGlobals() {
   loginGlobalsBound = true;
 
   document.addEventListener("click", async (event) => {
-    const switchButton = event.target.closest?.("[data-switch-account]");
+    if (!(event.target instanceof Element)) return;
+    const switchButton = event.target.closest("[data-recent-accounts-list] [data-switch-account]");
     if (switchButton) {
       try {
         switchToStoredSigningAccount(switchButton.getAttribute("data-switch-account"));
@@ -211,7 +212,7 @@ function bindLoginGlobals() {
       }
       return;
     }
-    const removeButton = event.target.closest?.("[data-remove-account]");
+    const removeButton = event.target.closest("[data-recent-accounts-list] [data-remove-account]");
     if (!removeButton) return;
     event.preventDefault();
     removeStoredSigningAccount(removeButton.getAttribute("data-remove-account"));
@@ -246,9 +247,13 @@ export function initLoginPage(root = document) {
       alert("No NIP-07 extension was found.");
       return;
     }
-    const pubkey = await window.nostr.getPublicKey();
-    await syncNIP07RelayConfigFromExtension({ pubkey, force: true });
-    completeLogin({ method: "nip07", pubkey, npub: nip19.npubEncode(pubkey) });
+    try {
+      const pubkey = await window.nostr.getPublicKey();
+      await syncNIP07RelayConfigFromExtension({ pubkey, force: true });
+      completeLogin({ method: "nip07", pubkey, npub: nip19.npubEncode(pubkey) });
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "NIP-07 extension login failed.");
+    }
   });
 
   scope.querySelector("[data-login-yolo]")?.addEventListener("submit", (event) => {
@@ -281,5 +286,3 @@ export function initLoginPage(root = document) {
 
   renderSession(root);
 }
-
-initLoginPage(document);

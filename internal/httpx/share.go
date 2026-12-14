@@ -175,7 +175,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		statsIDs = uniqueNonEmptyStrings(append(statsIDs, parent.ID))
 	}
 	replyCounts, _ := s.descendantReplyCounts(ctx, statsIDs)
-	reactionStats, reactionViewers, _ := s.store.ReactionStatsByNoteIDs(ctx, statsIDs, viewer)
+	reactionStats, _, _ := s.store.ReactionStatsByNoteIDs(ctx, statsIDs, "")
 	reactionTotals := make(map[string]int, len(reactionStats))
 	for id, stat := range reactionStats {
 		reactionTotals[id] = stat.Total
@@ -195,7 +195,6 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		Profiles:         sanitizeShareProfiles(profiles),
 		ReplyCounts:      replyCounts,
 		ReactionTotals:   reactionTotals,
-		ReactionViewers:  reactionViewers,
 	}
 	payloadJSON, err := json.Marshal(payloadData)
 	if err != nil {
@@ -338,7 +337,6 @@ func (s *Server) handleSharePage(w http.ResponseWriter, r *http.Request) {
 		Profiles:         payload.Profiles,
 		ReplyCounts:      payload.ReplyCounts,
 		ReactionTotals:   payload.ReactionTotals,
-		ReactionViewers:  payload.ReactionViewers,
 		RootID:           firstNonEmpty(rec.RootID, probableThreadRootID(payload.Selected)),
 		LiveThreadURL:    rec.LiveThreadURL,
 	}

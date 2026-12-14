@@ -399,7 +399,9 @@ func (s *Store) maybeVacuumUnderPressure() {
 	if s.retentionMax <= 0 && s.diskPrunePercent <= 0 && maxBytes <= 0 {
 		return
 	}
-	ratio, err := s.FreelistRatio(context.Background())
+	ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
+	ratio, err := s.FreelistRatio(ctx)
+	cancel()
 	if err != nil || ratio < freelistVacuumRatioThreshold() {
 		return
 	}
@@ -456,7 +458,6 @@ func (s *Store) pruneOrphanProjectionRowsTx(ctx context.Context, tx *sql.Tx) err
 		`DELETE FROM profiles_cache WHERE profile_event_id NOT IN (SELECT id FROM events)`,
 		`DELETE FROM follow_edges WHERE follow_event_id NOT IN (SELECT id FROM events)`,
 		`DELETE FROM mute_list_pubkeys WHERE mute_list_event_id NOT IN (SELECT id FROM events)`,
-		`DELETE FROM relay_hints_cache WHERE relay_event_id NOT IN (SELECT id FROM events)`,
 		`DELETE FROM relay_hints_ranked WHERE relay_event_id NOT IN (SELECT id FROM events)`,
 		`DELETE FROM contact_relay_hints WHERE follow_event_id NOT IN (SELECT id FROM events)`,
 		`DELETE FROM event_pins WHERE event_id NOT IN (SELECT id FROM events)`,
@@ -570,16 +571,24 @@ func (s *Store) Compact(ctx context.Context, maxEvents int) (int64, error) {
 		}
 		deleted, _ = result.RowsAffected()
 	}
-	if deleted > 0 && s.sidecar != nil {
-		// Compact does not enumerate the deleted ids, and note_stats rows
-		// survive (they're cleaned up by the next PruneEvents). Purge the
-		// reply LRU defensively so cached counts cannot outlive the events
-		// they describe even when descendants disappear here.
-		s.sidecar.purgeReply()
-	}
 	if deleted > 0 {
-		if err := s.invalidateFeedSnapshotsLocked(ctx); err != nil {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
 			return deleted, err
+		}
+		if err := s.pruneOrphanProjectionRowsTx(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return deleted, err
+		}
+		if err := invalidateFeedSnapshotsTx(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return deleted, err
+		}
+		if err := tx.Commit(); err != nil {
+			return deleted, err
+		}
+		if s.sidecar != nil {
+			s.sidecar.purgeReply()
 		}
 	}
 	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
@@ -628,41 +637,44 @@ func (s *Store) SaveEvents(ctx context.Context, events []nostrx.Event) (int, err
 	var dirtyRelayHintPubkeys []string
 	var dirtyProfilePubkeys []string
 	var dirtyReplyStatNoteIDs []string
-	s.writeMu.Lock()
-	now := time.Now().Unix()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		s.writeMu.Unlock()
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	saved := 0
 	var deletedReplySidecarKeys []string
-	for _, item := range prepared {
-		inserted, referenced, deletedIDs, err := s.savePreparedEventTx(ctx, tx, item.event, item.raw, now)
+	saved, err := func() (int, error) {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		now := time.Now().Unix()
+		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
-			s.writeMu.Unlock()
-			return saved, err
+			return 0, err
 		}
-		if inserted {
-			saved++
-			dirtyReplyRefs = append(dirtyReplyRefs, referenced...)
-			if len(deletedIDs) > 0 {
-				deletedReplySidecarKeys = append(deletedReplySidecarKeys, deletedIDs...)
-			} else if isThreadingNoteKind(item.event.Kind) {
-				dirtyReplyStatNoteIDs = append(dirtyReplyStatNoteIDs, immediateReplyStatNoteIDs(item.event)...)
-			} else if item.event.Kind == nostrx.KindRelayListMetadata {
-				dirtyRelayHintPubkeys = append(dirtyRelayHintPubkeys, item.event.PubKey)
-			} else if item.event.Kind == nostrx.KindProfileMetadata {
-				dirtyProfilePubkeys = append(dirtyProfilePubkeys, item.event.PubKey)
+		defer func() { _ = tx.Rollback() }()
+		saved := 0
+		for _, item := range prepared {
+			inserted, referenced, deletedIDs, err := s.savePreparedEventTx(ctx, tx, item.event, item.raw, now)
+			if err != nil {
+				return saved, err
+			}
+			if inserted {
+				saved++
+				dirtyReplyRefs = append(dirtyReplyRefs, referenced...)
+				if len(deletedIDs) > 0 {
+					deletedReplySidecarKeys = append(deletedReplySidecarKeys, deletedIDs...)
+				} else if isThreadingNoteKind(item.event.Kind) {
+					dirtyReplyStatNoteIDs = append(dirtyReplyStatNoteIDs, immediateReplyStatNoteIDs(item.event)...)
+				} else if item.event.Kind == nostrx.KindRelayListMetadata {
+					dirtyRelayHintPubkeys = append(dirtyRelayHintPubkeys, item.event.PubKey)
+				} else if item.event.Kind == nostrx.KindProfileMetadata {
+					dirtyProfilePubkeys = append(dirtyProfilePubkeys, item.event.PubKey)
+				}
 			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		s.writeMu.Unlock()
+		if err := tx.Commit(); err != nil {
+			return saved, err
+		}
+		return saved, nil
+	}()
+	if err != nil {
 		return saved, err
 	}
-	s.writeMu.Unlock()
 	if len(dirtyReplyRefs) > 0 {
 		s.queueDirtyReplyStats(dirtyReplyRefs)
 	}
@@ -753,21 +765,20 @@ func (s *Store) savePreparedEventTx(ctx context.Context, tx *sql.Tx, event nostr
 	}
 	var deletedIDs []string
 	if inserted {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM tags WHERE event_id = ?`, event.ID); err != nil {
-			return false, nil, nil, err
-		}
-		for idx, tag := range event.Tags {
-			if len(tag) < 2 {
-				continue
-			}
-			extra := ""
-			if len(tag) > 2 {
-				encoded, _ := json.Marshal(tag[2:])
-				extra = string(encoded)
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO tags(event_id, idx, name, value, extra) VALUES (?, ?, ?, ?, ?)`,
-				event.ID, idx, tag[0], tag[1], extra); err != nil {
-				return false, nil, nil, err
+		if storesTagRows(event.Kind) {
+			for idx, tag := range event.Tags {
+				if len(tag) < 2 {
+					continue
+				}
+				extra := ""
+				if len(tag) > 2 {
+					encoded, _ := json.Marshal(tag[2:])
+					extra = string(encoded)
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO tags(event_id, idx, name, value, extra) VALUES (?, ?, ?, ?, ?)`,
+					event.ID, idx, tag[0], tag[1], extra); err != nil {
+					return false, nil, nil, err
+				}
 			}
 		}
 		if event.Kind == nostrx.KindEventDeletion {
@@ -1128,7 +1139,7 @@ func estimateDiskPruneKeepEvents(totalEvents, currentBytes, totalBytes int64, ta
 	if currentBytes <= targetBytes {
 		return int(totalEvents)
 	}
-	keep := totalEvents * targetBytes / currentBytes
+	keep := int64(float64(totalEvents) * (float64(targetBytes) / float64(currentBytes)))
 	if keep >= totalEvents {
 		keep = totalEvents - 1
 	}
@@ -1289,7 +1300,7 @@ func (s *Store) RecentByAuthors(ctx context.Context, authors []string, kinds []i
 }
 
 func (s *Store) RecentByAuthorsCursor(ctx context.Context, authors []string, kinds []int, before int64, beforeID string, limit int) ([]nostrx.Event, error) {
-	if len(authors) == 0 {
+	if len(authors) == 0 || len(kinds) == 0 {
 		return nil, nil
 	}
 	if limit <= 0 || limit > nostrx.MaxRelayQueryLimit {
@@ -1314,7 +1325,8 @@ func (s *Store) RecentByAuthorsCursor(ctx context.Context, authors []string, kin
 }
 
 func (s *Store) RecentSummariesByAuthorsCursor(ctx context.Context, authors []string, kinds []int, before int64, beforeID string, limit int) ([]nostrx.Event, error) {
-	if len(authors) == 0 {
+	authors = uniqueNonEmpty(authors)
+	if len(authors) == 0 || len(kinds) == 0 {
 		return nil, nil
 	}
 	if limit <= 0 || limit > nostrx.MaxRelayQueryLimit {
@@ -1378,7 +1390,7 @@ func (s *Store) NewerSummariesByKinds(ctx context.Context, kinds []int, since in
 }
 
 func (s *Store) NewerByAuthorsCursor(ctx context.Context, authors []string, kinds []int, since int64, sinceID string, limit int) ([]nostrx.Event, error) {
-	if len(authors) == 0 {
+	if len(authors) == 0 || len(kinds) == 0 {
 		return nil, nil
 	}
 	if limit <= 0 || limit > nostrx.MaxRelayQueryLimit {
@@ -1400,7 +1412,7 @@ func (s *Store) NewerByAuthorsCursor(ctx context.Context, authors []string, kind
 }
 
 func (s *Store) NewerSummariesByAuthorsCursor(ctx context.Context, authors []string, kinds []int, since int64, sinceID string, limit int) ([]nostrx.Event, error) {
-	if len(authors) == 0 {
+	if len(authors) == 0 || len(kinds) == 0 {
 		return nil, nil
 	}
 	if limit <= 0 || limit > nostrx.MaxRelayQueryLimit {
@@ -1415,7 +1427,7 @@ func (s *Store) NewerSummariesByAuthorsCursor(ctx context.Context, authors []str
 }
 
 func (s *Store) RecentByCacheCursor(ctx context.Context, scope, key string, authors []string, kinds []int, before int64, beforeID string, limit int) ([]nostrx.Event, error) {
-	if scope == "" || key == "" || len(authors) == 0 {
+	if scope == "" || key == "" || len(authors) == 0 || len(kinds) == 0 {
 		return nil, nil
 	}
 	if limit <= 0 || limit > nostrx.MaxRelayQueryLimit {
@@ -1495,16 +1507,6 @@ func (s *Store) ReplyCounts(ctx context.Context, eventIDs []string) (map[string]
 		counts[id] = count
 	}
 	return counts, rows.Err()
-}
-
-func (s *Store) FollowersOf(ctx context.Context, pubkey string, limit int) ([]nostrx.Event, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 200
-	}
-	return s.queryEvents(ctx, `SELECT e.raw_json FROM events e
-		JOIN tags t ON t.event_id = e.id
-		WHERE t.name = 'p' AND t.value = ? AND e.kind = 3
-		ORDER BY e.created_at DESC LIMIT ?`, pubkey, limit)
 }
 
 func (s *Store) LatestReplaceableByPubkeys(ctx context.Context, pubkeys []string, kind int) (map[string]*nostrx.Event, error) {
@@ -1665,14 +1667,13 @@ func (s *Store) recomputeDirtyReplyStats() {
 	}
 	updates := make([]replyStatUpdate, 0, len(ids))
 	retry := make([]string, 0, len(ids))
-	now := time.Now().Unix()
 	for _, noteID := range ids {
 		directReplies, err := s.countDirectReplies(ctx, noteID)
 		if err != nil {
 			retry = append(retry, noteID)
 			continue
 		}
-		descendantReplies, err := s.descendantCount(ctx, noteID)
+		descendantReplies, lastReplyAt, err := s.descendantStats(ctx, noteID)
 		if err != nil {
 			retry = append(retry, noteID)
 			continue
@@ -1681,11 +1682,12 @@ func (s *Store) recomputeDirtyReplyStats() {
 			noteID:      noteID,
 			direct:      directReplies,
 			descendants: descendantReplies,
-			lastReplyAt: now,
+			lastReplyAt: lastReplyAt,
 		})
 	}
 	if len(retry) > 0 {
 		s.queueDirtyReplyStats(retry)
+		retry = retry[:0]
 	}
 	if len(updates) == 0 {
 		return
@@ -1694,6 +1696,10 @@ func (s *Store) recomputeDirtyReplyStats() {
 	defer s.writeMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		for _, update := range updates {
+			retry = append(retry, update.noteID)
+		}
+		s.queueDirtyReplyStats(retry)
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
@@ -1703,6 +1709,7 @@ func (s *Store) recomputeDirtyReplyStats() {
 		}
 	}
 	if err := tx.Commit(); err != nil {
+		retry = retry[:0]
 		for _, update := range updates {
 			retry = append(retry, update.noteID)
 		}
@@ -1776,6 +1783,11 @@ func (s *Store) requestPruneAsync(force bool) {
 			if _, err := s.PruneEvents(ctx, s.retentionMax); err != nil {
 				slog.Debug("periodic prune failed", "err", err)
 			}
+		}
+		if deleted, err := s.sweepStaleTags(ctx, tagSweepWindowRows, tagSweepMaxWindows); err != nil {
+			slog.Warn("stale tag sweep failed", "deleted_tags", deleted, "err", err)
+		} else if deleted > 0 {
+			slog.Info("stale tag sweep complete", "deleted_tags", deleted)
 		}
 	}()
 }

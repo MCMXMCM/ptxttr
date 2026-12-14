@@ -1,5 +1,5 @@
 import { KIND_POLL, KIND_POLL_RESPONSE } from "./nostr-kinds.js";
-import { canonicalHex64, dedupeEventsByID, normalizePubkey } from "./relay-utils.js";
+import { canonicalHex64, normalizePubkey } from "./relay-utils.js";
 import { normalizedPubkey } from "./session.js";
 
 const pollDraftSelections = new Map();
@@ -94,14 +94,6 @@ export function tallyPollVotes(votes = [], pollType = PollType.SINGLE) {
     });
   });
   return counts;
-}
-
-function pollContainerState(container) {
-  try {
-    return JSON.parse(String(container?.dataset?.asciiPollState || "{}"));
-  } catch {
-    return {};
-  }
 }
 
 export function pollDescriptorForContainer(container) {
@@ -269,8 +261,8 @@ export function bindPollDelegates() {
   });
 }
 
-if (typeof window !== "undefined") {
-  window.addEventListener("ptxt:route-loaded", () => {
+if (typeof document !== "undefined") {
+  document.addEventListener("page:load", () => {
     void hydrateVisiblePolls(document).catch(() => {});
   });
 }

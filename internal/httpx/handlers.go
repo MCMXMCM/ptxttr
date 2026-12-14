@@ -23,13 +23,12 @@ func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		w.Header().Set("X-Ptxt-Route-Status", string(ThreadRenderNotFound))
 		s.renderNotFound(w, "error_shell", ErrorPageData{
-			BasePageData: s.userBasePageData(r, "User", "feed", "feed-shell"),
+			BasePageData: s.userBasePageData(r, "User", "profile", "feed-shell"),
 			ErrorPanelCopy: ErrorPanelCopy{
 				Heading:          "User not found",
 				Message:          "That path is not a valid Nostr public key or profile identifier.",
 				Detail:           err.Error(),
 				MainSectionClass: "feed-column user-profile-column route-error-column",
-				ExtraScript:      "/static/js/relays.js",
 			},
 		})
 		return
@@ -169,9 +168,6 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 	}
 	publishTelemetry("start", "received thread request", 5)
 	base := s.basePageData(r, "Thread", "thread", "feed-shell")
-	if selectedID != "" {
-		base.Title = "Thread"
-	}
 	fragment := r.URL.Query().Get("fragment")
 	projectionState := threadProjectionMiss
 	foregroundRelayCtx := r.Context()
@@ -239,16 +235,12 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 		} else {
 			w.Header().Set("Cache-Control", "private, no-store")
 		}
-		s.renderNotFound(w, "error_shell", ThreadErrorShellData{
-			ThreadPageData: ThreadPageData{
-				BasePageData: s.basePageData(r, "Thread", "thread", "feed-shell"),
-				Profiles:     map[string]nostrx.Profile{},
-			},
+		s.renderNotFound(w, "error_shell", ErrorPageData{
+			BasePageData: s.basePageData(r, "Thread", "thread", "feed-shell"),
 			ErrorPanelCopy: ErrorPanelCopy{
 				Heading:       "Note not found",
 				Message:       "No note with this id was found in the local cache or on the relays you selected.",
 				ShowLoginHint: s.runtimeCapabilities().HostedGuestAdmission,
-				ThreadRail:    true,
 			},
 		})
 		return
@@ -431,13 +423,6 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 				nextCursor, nextID = subNext, subNextID
 			}
 			hasMore = hasMore || subHasMore
-		}
-	}
-	if fragment == "hydrate" && hydrateStoreFirst && selected.ID == root.ID && cursor == 0 && cursorID == "" && !fullReplyWalk {
-		expectedReplies := s.threadExpectedDirectReplyPageCount(r.Context(), root.ID, 25)
-		if len(replies) < expectedReplies {
-			replies, nextCursor, nextID, hasMore = s.threadRepliesPage(r.Context(), 0, "", 25, false, threadRelays, root.ID)
-			hydrateRootChildrenIncomplete = len(replies) < expectedReplies
 		}
 	}
 

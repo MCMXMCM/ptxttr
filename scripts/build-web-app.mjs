@@ -26,11 +26,10 @@ const buildOptions = {
 
 const result = await esbuild.build({
 	...buildOptions,
-	entryPoints: { guest: path.join(root, "web", "static", "js", "app", "guest-entry.js") },
-});
-await esbuild.build({
-	...buildOptions,
-	entryPoints: { entry: path.join(root, "web", "static", "js", "app", "entry.js") },
+	entryPoints: {
+		guest: path.join(root, "web", "static", "js", "app", "guest-entry.js"),
+		entry: path.join(root, "web", "static", "js", "app", "entry.js"),
+	},
 });
 
 const outputMap = result.metafile.outputs;
@@ -67,6 +66,7 @@ async function checkBudget(label, outputs, unit, maxGzip, maxRequests) {
 }
 
 const initialOutputs = staticOutputs(outputForEntry("/app/guest-entry.js"));
+for (const output of staticOutputs(outputForEntry("/app/guest-document.js"))) initialOutputs.add(output);
 await checkBudget("anonymous app", initialOutputs, "initial chunks", 150 * 1024, 20);
 // Every guest page imports ascii.js once the browser is idle, so its chunks
 // count against what an anonymous first visit downloads too.

@@ -1567,7 +1567,7 @@ function appendNoteMedia(container, content, items, lineFactory, { reusableGridW
       hidden: true,
     });
     previewRow.dataset.asciiMediaPreviewUrl = item.url;
-    content.append(previewRow, "\n");
+    content.append(previewRow);
   });
 }
 
@@ -2167,7 +2167,8 @@ function renderNote(container, width) {
   const allRows = refMode === "repost" || !noteSource.trim() ? [] : wrapText(noteSource, contentWidth);
   const isLong = allRows.length > collapsedNoteLines;
   const isExpanded = container.dataset.asciiExpanded === "true";
-  const collapsing = isLong && !isExpanded;
+  const noCollapse = Boolean(container.closest("#thread-focus"));
+  const collapsing = isLong && !isExpanded && !noCollapse;
   const viewMoreInBody = collapsing && (mobileActionsQuery.matches || hasMedia);
   const viewMoreInHeader =
     collapsing && !mobileActionsQuery.matches && hasReference && !hasMedia;
@@ -2233,7 +2234,7 @@ function renderNote(container, width) {
   const content = document.createElement("span");
   content.className = "note-content ascii-note-content";
   appendReplyContextFeedLine(content, width, container);
-  if (visibleRows.length > 0) {
+  if (hasReplyContext && visibleRows.length > 0) {
     appendBoxedTextLine(content, width, "", null, container);
   }
   visibleRows.forEach((row, index) => {
@@ -2243,9 +2244,6 @@ function renderNote(container, width) {
         : null;
     appendBoxedTextLine(content, width, row.text, null, container, row.ext, hrefSource);
   });
-  if (visibleRows.length > 0) {
-    appendBoxedTextLine(content, width, "", null, container);
-  }
   if (viewMoreInBody) {
     appendViewMoreContentLine(content, width, container, viewMoreButton(container, width));
   }
@@ -2886,7 +2884,7 @@ function initAscii(root = document) {
   bindPollDelegates();
   bindBroadcastDelegates();
   asciiKindRoots(root).forEach(observeAscii);
-  if (!document.body?.dataset?.guestV2) {
+  if (!document.body?.dataset?.guestDocument) {
     void import("./zap-display.js").then(({ hydrateVisibleZapTotals }) => hydrateVisibleZapTotals(root)).catch(() => {});
   }
 }
@@ -2953,11 +2951,23 @@ const asciiMutationRoot = document.querySelector("[data-nav-root]") || document.
 
 new MutationObserver((mutations) => {
   mutations.forEach((mutation) => {
+    if (mutation.target instanceof Element && mutation.target.closest(".ascii-card, .ascii-reply")) {
+      return;
+    }
     mutation.addedNodes.forEach((node) => {
       if (!(node instanceof Element)) return;
-      if (node.matches("[data-ascii-kind]")) observeAscii(node);
-      scheduleAsciiInit(node);
-      initFeedLoaders(node);
+      if (node.closest(".ascii-card, .ascii-reply")) return;
+      const isAsciiNode = node.matches("[data-ascii-kind]");
+      if (isAsciiNode) observeAscii(node);
+      if (isAsciiNode || node.querySelector("[data-ascii-kind]")) {
+        scheduleAsciiInit(node);
+      }
+      if (
+        node.matches("[data-feed-loader-card], [data-skeleton-wave-card]") ||
+        node.querySelector("[data-feed-loader-card], [data-skeleton-wave-card]")
+      ) {
+        initFeedLoaders(node);
+      }
     });
   });
 }).observe(asciiMutationRoot, { childList: true, subtree: true });

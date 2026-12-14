@@ -62,10 +62,6 @@ function isFollowPanelElement(node) {
   );
 }
 
-function shouldAutoLoadFeedOnHydrate() {
-  return false;
-}
-
 let currentRoot = null;
 
 function defaultNavRoot() {
@@ -81,16 +77,6 @@ function withRoot(explicit, fn) {
   currentRoot = explicit ?? defaultNavRoot();
   try {
     return fn();
-  } finally {
-    currentRoot = prev;
-  }
-}
-
-async function withRootAsync(explicit, fn) {
-  const prev = currentRoot;
-  currentRoot = explicit ?? defaultNavRoot();
-  try {
-    return await fn();
   } finally {
     currentRoot = prev;
   }
@@ -317,52 +303,6 @@ async function autoLoadFeedNewerNotes(url) {
     await loadFeedNewerNotes(feedURL, button, () => {});
     if (!currentHomeFeedMatches(feedURL)) return;
     if (Number(button.dataset.pendingCount || "0") === 0) return;
-  }
-}
-
-async function primeFeedNewNotesButton(url) {
-  const button = root().querySelector("[data-new-notes]");
-  if (!button) return;
-  const sort = effectiveFeedSortFromURL(url);
-  if (sort !== "recent") {
-    clearPendingCountButton(button, "[data-new-notes-count]");
-    return;
-  }
-  const loader = startPendingButtonLoader(button, {
-    loaderType: "feed-newer-check",
-    title: "checking newer notes",
-    summary: "",
-    statusMessages: [],
-    completionMessage: "check complete.",
-    progressWidth: 24,
-    statusWindow: 1,
-    hideActivity: true,
-  });
-  try {
-    if (feedHasServerLoader(root())) {
-      const recovered = await recoverStalledFeedLoader(url);
-      if (recovered) {
-        clearPendingCountButton(button, "[data-new-notes-count]");
-      }
-    }
-    let count = 0;
-    if (loader) setRetroLoaderProgress(loader, { percent: 24 });
-    const prepared = await prepareRecentFeedRefresh(url);
-    if (loader) setRetroLoaderProgress(loader, { percent: 68 });
-    count = prepared?.events?.length || 0;
-    if (!currentHomeFeedMatches(url)) return;
-    if (count > 0) {
-      setPendingCountButton(button, count, "[data-new-notes-count]");
-    } else {
-      clearPendingCountButton(button, "[data-new-notes-count]");
-    }
-    if (loader) setRetroLoaderProgress(loader, { percent: 84 });
-    await settleRetroLoader(loader, {
-      completionMessage: count > 0 ? `${count} newer notes ready.` : "feed is already current.",
-    });
-    hideInlineRetroLoader(button, { keepTargetHidden: count < 1 });
-  } catch {
-    hideInlineRetroLoader(button, { keepTargetHidden: Number(button.dataset.pendingCount || "0") < 1 });
   }
 }
 
@@ -619,26 +559,14 @@ async function pollProfilePostsNewer(url) {
   }
 }
 
-export function startFeedPolling(url, runImmediately, options = {}, explicitRoot = null) {
-  return withRoot(explicitRoot, () => {
+function startFeedPolling(url) {
   stopFeedPolling();
   if (pageIsHidden()) return;
-  const sort = effectiveFeedSortFromURL(url);
-  const button = root().querySelector("[data-new-notes]");
-  suppressFeedPendingButtonWhileShellVisible(button);
-  if (runImmediately) {
-    if (options.autoLoadInitial === true) {
-      void primeFeedNewNotesButton(url);
-    } else {
-      void pollFeedNewNotes(url);
-    }
-  }
+  void pollFeedNewNotes(url);
   feedPollTimer = window.setInterval(() => {
     void pollFeedNewNotes(url);
   }, powerSaverActive() ? saverNewerFragmentPollMs : newerFragmentPollMs);
-  });
 }
-
 
 export function stopFeedPolling() {
   pendingRankedFeedRefresh = null;
@@ -702,13 +630,6 @@ async function pollFeedNewNotes(url) {
   feedPollInFlight = true;
   try {
     if (suppressFeedPendingButtonWhileShellVisible(button)) return;
-    if (feedHasServerLoader(root())) {
-      const recovered = await recoverStalledFeedLoader(url);
-      if (recovered) {
-        clearPendingCountButton(button, "[data-new-notes-count]");
-        return;
-      }
-    }
     const sort = effectiveFeedSortFromURL(url);
     if (sort !== "recent") {
       const ranked = await fetchRankedFeedRefresh(sort);
@@ -1170,9 +1091,9 @@ async function hydrateServerProfileTimelineFragment(url, fragment, panel, scopeR
   }
 }
 
-export function syncRoutePolling(route, url, explicitRoot = null, options = {}) {
+export function syncRoutePolling(route, url, explicitRoot = null) {
 	return withRoot(explicitRoot, () => {
-		const quietGuest = !normalizedPubkey() && Boolean(document.body?.dataset?.guestV2);
+		const quietGuest = !normalizedPubkey() && Boolean(document.body?.dataset?.guestDocument);
 		if (quietGuest) {
 			stopFeedPolling();
 			stopFeedLoaderRecovery();
@@ -1180,14 +1101,8 @@ export function syncRoutePolling(route, url, explicitRoot = null, options = {}) 
 			if (route === "profile") bindProfileLazyTabs(url, explicitRoot);
 			return;
 		}
-		const { initialDocumentLoad = false } = options;
     if (route === "feed") {
-      startFeedPolling(
-        url,
-        true,
-        { autoLoadInitial: shouldAutoLoadFeedOnHydrate({ initialDocumentLoad }) },
-        explicitRoot,
-      );
+      startFeedPolling(url);
       if (feedHasServerLoader(explicitRoot)) startFeedLoaderRecovery(url, explicitRoot);
       else stopFeedLoaderRecovery();
       bindNewNotesButton(url, explicitRoot);
