@@ -66,6 +66,10 @@ func (s *Server) profile(ctx context.Context, pubkey string) nostrx.Profile {
 
 func (s *Server) profilesFor(ctx context.Context, events []nostrx.Event) map[string]nostrx.Profile {
 	defer s.observe("store.profiles_for", time.Now())
+	return s.profilesForPubkeys(ctx, profilePubkeys(events))
+}
+
+func profilePubkeys(events []nostrx.Event) []string {
 	const maxMentionResolves = 200
 	seen := make(map[string]bool)
 	pubkeys := make([]string, 0, len(events))
@@ -92,7 +96,7 @@ func (s *Server) profilesFor(ctx context.Context, events []nostrx.Event) map[str
 		}
 	}
 
-	return s.profilesForPubkeys(ctx, pubkeys)
+	return pubkeys
 }
 
 func (s *Server) profilesFromStore(ctx context.Context, pubkeys []string) map[string]nostrx.Profile {

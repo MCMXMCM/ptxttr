@@ -59,11 +59,11 @@ func (s *Server) renderFeedRoute(w http.ResponseWriter, r *http.Request) {
 	if s.shouldDeferGuestLoggedOutFeedFirstPage(req) {
 		data = s.homeFeedShellPageData(r.Context(), req)
 	} else {
-		data = s.feedData(r.Context(), req)
+		data = s.Feed(r.Context(), req)
 	}
 	data.BasePageData = s.basePageData(r, "Nostr Feed", "feed", "feed-shell")
 	if r.URL.Path == "/" {
-		data.BasePageData.OG = homeOG(r)
+		data.BasePageData.OG = s.homeOG(r)
 	}
 	s.render(w, "home", data)
 }
@@ -115,7 +115,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReads(w http.ResponseWriter, r *http.Request) {
 	defer s.observe("handler.reads", time.Now())
 	req := s.readsRequestFromHTTP(r)
-	data := s.readsData(r.Context(), req, normalizeTrendingTimeframe(readsTrendingTfFromRequest(r)))
+	data := s.Reads(r.Context(), req)
 	data.BasePageData = s.basePageData(r, "Reads", "reads", "feed-shell")
 	if s.runtimeCapabilities().HostedGuestAdmission {
 		setAnonymousRouteCache(w, r)
@@ -134,13 +134,11 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 		s.renderReadNotFound(w, r, "Not found", "That read URL is not valid.")
 		return
 	}
-	relays := s.requestRelays(r)
-	event := s.eventByIDEx(r.Context(), id, relays, true)
-	if event == nil || event.Kind != nostrx.KindLongForm {
+	data, ok := s.Read(r.Context(), s.viewer(r), id)
+	if !ok {
 		s.renderReadNotFound(w, r, "Read not found", "No long-form note with this id was found in the local cache or on the relays you selected.")
 		return
 	}
-	data := s.readDetailData(r.Context(), *event, relays, true)
 	data.BasePageData = s.basePageData(r, data.Read.Title, "reads", "feed-shell")
 	if s.runtimeCapabilities().HostedGuestAdmission {
 		setAnonymousRouteCache(w, r)
@@ -172,7 +170,7 @@ func (s *Server) handleBookmarks(w http.ResponseWriter, r *http.Request) {
 	if isBotLikeRequest(r) {
 		relays = nil
 	}
-	data := s.bookmarksData(r.Context(), pubkey, relays)
+	data := s.Bookmarks(r.Context(), Viewer{Pubkey: pubkey, Relays: relays})
 	data.BasePageData = s.basePageData(r, "Bookmarks", "bookmarks", "feed-shell")
 	if r.URL.Query().Get("fragment") != "" {
 		s.render(w, "bookmarks_items", data)
@@ -189,14 +187,13 @@ func (s *Server) handleNotifications(w http.ResponseWriter, r *http.Request) {
 	} else if w.Header().Get("Cache-Control") == "" {
 		w.Header().Set("Cache-Control", "public, max-age=60, s-maxage=600, stale-while-revalidate=3600")
 	}
-	cursor, _ := strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
-	cursorID := strings.TrimSpace(r.URL.Query().Get("cursor_id"))
-	relays := s.requestRelays(r)
-	refreshFromRelays := pubkey != "" && !isBotLikeRequest(r)
-	if !refreshFromRelays {
-		relays = nil
+	v := s.viewer(r)
+	v.Pubkey = pubkey
+	refresh := pubkey != "" && !isBotLikeRequest(r)
+	if !refresh {
+		v.Relays = nil
 	}
-	data := s.notificationsData(r.Context(), pubkey, seedPubkeyFromRequest(r), relays, cursor, cursorID, refreshFromRelays, webOfTrustOptionsFromRequest(r))
+	data := s.Notifications(r.Context(), v, pageFromHTTP(r), refresh)
 	data.BasePageData = s.basePageData(r, "Notifications", "notifications", "feed-shell")
 	if r.URL.Query().Get("fragment") != "" {
 		setPaginationHeaders(w, data.Cursor, data.CursorID, data.HasMore)
@@ -224,7 +221,15 @@ func (s *Server) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	defer s.observe("handler.search", time.Now())
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-	data := s.searchPageData(r.Context(), r)
+	q := r.URL.Query()
+	data := s.Search(r.Context(), s.viewer(r), SearchQuery{
+		Page: pageFromHTTP(r), Text: q.Get("q"), Mode: q.Get("mode"), Scope: q.Get("scope"),
+	})
+	data.BasePageData = s.basePageData(r, "Search", "search", "feed-shell")
+	if data.Mode != searchModeUsers {
+		data.ScopeAllURL = searchScopeURL(r, searchScopeAll)
+		data.ScopeNetworkURL = searchScopeURL(r, searchScopeNetwork)
+	}
 	if r.URL.Query().Get("fragment") != "" {
 		setPaginationHeaders(w, data.Cursor, data.CursorID, data.HasMore)
 		if data.Mode == searchModeUsers {
@@ -238,22 +243,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTrending(w http.ResponseWriter, r *http.Request) {
-	timeframe := normalizeTrendingTimeframe(feedTrendingTfFromRequest(r))
-	req := s.feedRequestFromHTTP(r)
-	resolved := s.resolveRequestAuthors(r.Context(), req.Pubkey, req.SeedPubkey, req.Relays, req.WoT)
-	trendCohort, trendAuthors := resolved.trendingScope()
-	trending := s.trendingData(r.Context(), timeframe, trendCohort, trendAuthors, s.requestRelays(r), false)
-	events := make([]nostrx.Event, 0, len(trending))
-	for _, item := range trending {
-		events = append(events, item.Event)
-	}
-	data := FeedPageData{
-		Trending:          trending,
-		TrendingTimeframe: timeframe,
-		Profiles:          s.profilesFor(r.Context(), events),
-	}
-	viewerPub, _ := s.resolveViewer(viewerFromRequest(r), s.requestRelays(r))
-	data.ReactionTotals, data.ReactionViewers = s.reactionMapsForEvents(r.Context(), events, viewerPub)
+	data := s.Trending(r.Context(), s.feedRequestFromHTTP(r))
 	s.render(w, "trending_list", data)
 }
 

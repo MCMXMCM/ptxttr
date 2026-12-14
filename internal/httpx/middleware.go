@@ -106,8 +106,7 @@ func logging(server *Server, next http.Handler) http.Handler {
 		requestID := requestCorrelationID(r)
 		w.Header().Set("X-Ptxt-Request-ID", requestID)
 		if server != nil {
-			server.markRequestStart(start)
-			defer server.markRequestDone()
+			defer server.BeginForeground()()
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)

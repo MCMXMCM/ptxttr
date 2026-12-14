@@ -6,13 +6,10 @@ import (
 	"unicode/utf8"
 
 	"ptxt-nstr/internal/nostrx"
-	staticfs "ptxt-nstr/web/static"
 )
 
 var (
-	ogSiteName = "Plain Text Nostr"
-	// Black-on-white OG card (transparent favicon asset is composited in ascritch_og_light.png).
-	ogDefaultImage   = staticfs.VersionedPath("img/ascritch_og_light.png")
+	ogSiteName       = "Plain Text Nostr"
 	ogDescriptionMax = 240
 	ogTitleMax       = 110
 	ogTypeArticle    = "article"
@@ -143,14 +140,14 @@ func shortenForOG(content string, max int) string {
 // ogImageForProfile returns an absolute image URL for a profile, falling back
 // to the site default when no avatar is available. Routes the picture through
 // the avatar proxy so the URL is content-fingerprinted and cacheable.
-func ogImageForProfile(r *http.Request, pubkey string, profile nostrx.Profile) string {
+func (s *Server) ogImageForProfile(r *http.Request, pubkey string, profile nostrx.Profile) string {
 	picture := strings.TrimSpace(profile.Picture)
 	if pubkey != "" && picture != "" {
 		if proxied := avatarSrcFor(pubkey, picture); proxied != "" {
 			return absoluteURL(r, proxied)
 		}
 	}
-	return absoluteURL(r, ogDefaultImage)
+	return absoluteURL(r, s.assets.basePath()+"/img/ascritch_og_light.png")
 }
 
 // ogSingleImageNote returns the direct image URL and visible text for notes
@@ -167,13 +164,13 @@ func ogSingleImageNote(content string, tags [][]string) (imageURL, visibleText s
 }
 
 // homeOG returns the generic site card for / and similar non-content routes.
-func homeOG(r *http.Request) OpenGraphMeta {
+func (s *Server) homeOG(r *http.Request) OpenGraphMeta {
 	return OpenGraphMeta{
 		Type:        ogTypeWebsite,
 		Title:       defaultPageTitle,
 		Description: defaultPageDescr,
 		URL:         canonicalRequestURL(r),
-		Image:       absoluteURL(r, ogDefaultImage),
+		Image:       absoluteURL(r, s.assets.basePath()+"/img/ascritch_og_light.png"),
 		SiteName:    ogSiteName,
 	}
 }

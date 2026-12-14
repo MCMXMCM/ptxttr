@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -23,8 +24,8 @@ const (
 	headerFeedSort        = "X-Ptxt-Sort"      // recent / trend24h / trend7d
 	headerFeedTrendingTf  = "X-Ptxt-Tf"        // 24h / 1w (home/feed trending sidebar)
 	headerReadsTrendingTf = "X-Ptxt-Reads-Tf"  // 24h / 1w (reads trending sidebar)
-	headerWotEnabled      = "X-Ptxt-Wot"        // 1 / 0 / "" (unset)
-	headerWotDepth        = "X-Ptxt-Wot-Depth"  // 1..MaxDepth
+	headerWotEnabled      = "X-Ptxt-Wot"       // 1 / 0 / "" (unset)
+	headerWotDepth        = "X-Ptxt-Wot-Depth" // 1..MaxDepth
 )
 
 // headerOrQuery returns the trimmed value from `header`, falling back to the
@@ -119,7 +120,14 @@ func wotDepthFromRequest(r *http.Request) (set bool, value string) {
 	return triStateFromRequest(r, headerWotDepth, "wot_depth")
 }
 
-// effectiveThreadWoTEnabled returns the global WoT preference for thread views.
-func effectiveThreadWoTEnabled(_ *http.Request, globalEnabled bool) bool {
-	return globalEnabled
+func (s *Server) viewer(r *http.Request) Viewer {
+	return Viewer{
+		Pubkey: viewerFromRequest(r), SeedPubkey: seedPubkeyFromRequest(r),
+		Relays: s.requestRelays(r), WoT: webOfTrustOptionsFromRequest(r),
+	}
+}
+
+func pageFromHTTP(r *http.Request) Page {
+	cursor, _ := strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
+	return Page{Cursor: cursor, CursorID: strings.TrimSpace(r.URL.Query().Get("cursor_id"))}
 }

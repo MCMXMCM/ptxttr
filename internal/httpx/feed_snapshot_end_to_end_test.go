@@ -163,7 +163,7 @@ func TestGuestTrendDocumentStaysShellFirstAfterProcessRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv1, err := New(config.Config{RequestTimeout: time.Second, WOTMaxAuthors: 240}, st1, nostrx.NewClient(nil, time.Millisecond))
+	srv1, err := New(config.Config{RequestTimeout: time.Second, WOTMaxAuthors: 240}, st1, nostrx.NewClient(nil, time.Millisecond), testWebAssets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestGuestTrendDocumentStaysShellFirstAfterProcessRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st2.Close() })
-	srv2, err := New(config.Config{RequestTimeout: time.Second, WOTMaxAuthors: 240}, st2, nostrx.NewClient(nil, time.Millisecond))
+	srv2, err := New(config.Config{RequestTimeout: time.Second, WOTMaxAuthors: 240}, st2, nostrx.NewClient(nil, time.Millisecond), testWebAssets)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,7 +35,7 @@ type warmQueue struct {
 	interactive bool
 }
 
-func newWarmQueue(server *Server, workers, capacity int) *warmQueue {
+func newWarmQueue(server *Server, workers, capacity int, interactive bool) *warmQueue {
 	if workers <= 0 {
 		workers = 1
 	}
@@ -43,9 +43,10 @@ func newWarmQueue(server *Server, workers, capacity int) *warmQueue {
 		capacity = 128
 	}
 	queue := &warmQueue{
-		server:  server,
-		ch:      make(chan warmJob, capacity),
-		pending: make(map[string]struct{}),
+		interactive: interactive,
+		server:      server,
+		ch:          make(chan warmJob, capacity),
+		pending:     make(map[string]struct{}),
 	}
 	for range workers {
 		queue.wg.Add(1)
@@ -64,13 +65,21 @@ func (q *warmQueue) enqueue(job warmJob) bool {
 	default:
 	}
 	q.mu.Lock()
+	defer q.mu.Unlock()
 	if _, exists := q.pending[job.key]; exists {
-		q.mu.Unlock()
 		q.server.metrics.Add("warm.deduped", 1)
 		return true
 	}
+	if q.interactive && q.server.inProcess {
+		// Never queue a trail of obsolete selections behind a slow relay.
+		// Leave the active job alone and replace only the waiting one.
+		select {
+		case previous := <-q.ch:
+			delete(q.pending, previous.key)
+		default:
+		}
+	}
 	q.pending[job.key] = struct{}{}
-	q.mu.Unlock()
 	if job.enqueuedAt.IsZero() {
 		job.enqueuedAt = time.Now()
 	}
@@ -80,14 +89,10 @@ func (q *warmQueue) enqueue(job warmJob) bool {
 		q.server.metrics.Add("warm.enqueued", 1)
 		return true
 	case <-q.server.ctx.Done():
-		q.mu.Lock()
 		delete(q.pending, job.key)
-		q.mu.Unlock()
 		return false
 	default:
-		q.mu.Lock()
 		delete(q.pending, job.key)
-		q.mu.Unlock()
 		q.server.metrics.Add("warm.dropped", 1)
 		return false
 	}
@@ -135,11 +140,17 @@ func (q *warmQueue) run(job warmJob) {
 	jobCtx, cancel := context.WithTimeout(q.server.ctx, timeout)
 	defer cancel()
 	started := time.Now()
-	run := q.server.runWithRelayWriteBudget
-	if q.interactive {
-		run = q.server.runWithInteractiveRelayBudget
+	work := func() { q.server.handleWarmJob(jobCtx, job) }
+	switch {
+	case q.interactive && q.server.inProcess:
+		// The single terminal focus worker must not wait for an entire
+		// background batch of authors. The relay client still caps all I/O.
+		work()
+	case q.interactive:
+		q.server.runWithInteractiveRelayBudget(jobCtx, "warm."+job.kind, work)
+	default:
+		q.server.runWithRelayWriteBudget(jobCtx, "warm."+job.kind, work)
 	}
-	run(jobCtx, "warm."+job.kind, func() { q.server.handleWarmJob(jobCtx, job) })
 	q.server.metrics.Observe("warm."+job.kind, time.Since(started))
 	if jobCtx.Err() == context.DeadlineExceeded {
 		q.server.metrics.Add("warm."+job.kind+".timeout", 1)

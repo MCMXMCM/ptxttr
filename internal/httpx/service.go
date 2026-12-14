@@ -16,7 +16,6 @@ import (
 	"ptxt-nstr/internal/config"
 	"ptxt-nstr/internal/nostrx"
 	"ptxt-nstr/internal/store"
-	staticfs "ptxt-nstr/web/static"
 )
 
 const (
@@ -70,7 +69,9 @@ var loggedOutWOTSeedNamesByPubkey = func() map[string]string {
 	}
 }()
 
-type webOfTrustOptions struct {
+type webOfTrustOptions = WebOfTrust
+
+type WebOfTrust struct {
 	Enabled bool
 	Depth   int
 }
@@ -100,10 +101,12 @@ func appendDefaultLoggedOutPinnedPubkeys(authors []string) []string {
 	return append(authors, defaultLoggedOutPinnedPubkeys()...)
 }
 
-// feedRequest bundles the parameters shared by the feed-rendering helpers.
+type feedRequest = FeedRequest
+
+// FeedRequest bundles the parameters shared by the feed-rendering helpers.
 // Carrying them through one struct avoids long signatures duplicated across
 // feedData / feedItemsData / feedDataNewer / feedNewerCount.
-type feedRequest struct {
+type FeedRequest struct {
 	Pubkey     string
 	SeedPubkey string
 	Cursor     int64
@@ -112,7 +115,7 @@ type feedRequest struct {
 	Relays     []string
 	Timeframe  string
 	SortMode   string
-	WoT        webOfTrustOptions
+	WoT        WebOfTrust
 }
 
 type requestAuthors struct {
@@ -368,8 +371,8 @@ func (s *Server) basePageData(r *http.Request, title, active, pageClass string) 
 		SearchMode:         searchModeFromRequest(r),
 		SearchModeNotesURL: searchModeRouteURL(r, searchModeNotes),
 		SearchModeUsersURL: searchModeRouteURL(r, searchModeUsers),
-		AssetVersion:       staticfs.ReleaseVersion(),
-		AssetBasePath:      staticfs.VersionedBasePath(),
+		AssetVersion:       s.assets.Version,
+		AssetBasePath:      s.assets.basePath(),
 		ViewerPubKey:       normalizedViewerPubkey(viewerFromRequest(r)),
 		GuestGeneration:    guestGeneration,
 		GuestDocument:      guestDocument,
@@ -1709,9 +1712,19 @@ func (s *Server) warmFeedEntities(events []nostrx.Event, relays []string) {
 	eventIDs := make([]string, 0, len(events))
 	for _, event := range events {
 		pubkeys = append(pubkeys, event.PubKey)
-		eventIDs = append(eventIDs, event.ID)
+		id := event.ID
+		if s.inProcess && event.Kind == nostrx.KindRepost {
+			// Enter opens the original discussion, not the repost wrapper.
+			if original := nostrx.CanonicalHex64(event.FirstTagValue("e")); original != "" {
+				id = original
+			}
+		}
+		eventIDs = append(eventIDs, id)
 	}
-	s.warmAuthors(trimWarmStrings(pubkeys, maxWarmFeedAuthors), relays)
+	authors := trimWarmStrings(pubkeys, maxWarmFeedAuthors)
+	if !s.inProcess {
+		s.warmAuthors(authors, relays)
+	}
 	ids := trimWarmStrings(eventIDs, maxWarmFeedThreads)
 	if s.runtimeCapabilities().DesktopShell && s.warmer != nil {
 		for _, id := range limitedStrings(ids, 12) {
@@ -1721,6 +1734,10 @@ func (s *Server) warmFeedEntities(events []nostrx.Event, relays []string) {
 				eventIDs: []string{id},
 				relays:   append([]string(nil), relays...),
 			})
+		}
+		if s.inProcess {
+			// Cache the first screen of conversations before bulk metadata.
+			s.warmAuthors(authors, relays)
 		}
 		if len(ids) > 12 {
 			s.warmThread(ids[12:], relays)

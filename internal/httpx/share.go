@@ -14,7 +14,6 @@ import (
 	"ptxt-nstr/internal/nostrx"
 	"ptxt-nstr/internal/store"
 	"ptxt-nstr/internal/thread"
-	staticfs "ptxt-nstr/web/static"
 )
 
 const (
@@ -274,11 +273,11 @@ func (s *Server) shareArtifactPayload(rec *store.ShareArtifactRecord) (*ShareRen
 	return &payload, nil
 }
 
-func shareOG(r *http.Request, token string, rec *store.ShareArtifactRecord, payload *ShareRenderPayload) OpenGraphMeta {
+func (s *Server) shareOG(r *http.Request, token string, rec *store.ShareArtifactRecord, payload *ShareRenderPayload) OpenGraphMeta {
 	if rec == nil || payload == nil {
-		return homeOG(r)
+		return s.homeOG(r)
 	}
-	og := threadOG(r, payload.Selected, payload.Profiles)
+	og := s.threadOG(r, payload.Selected, payload.Profiles)
 	og.URL = absoluteURL(r, "/s/"+token)
 	if rec.HasImage && rec.ImageURL != "" {
 		og.Image = rec.ImageURL
@@ -326,9 +325,9 @@ func (s *Server) handleSharePage(w http.ResponseWriter, r *http.Request) {
 			Title:         firstNonEmpty(shortenForOG(payload.Selected.Content, 60), "Shared note"),
 			PageClass:     "share-page",
 			AsciiWidth:    s.asciiWidthForRequestWithQuery(r),
-			AssetVersion:  staticfs.ReleaseVersion(),
-			AssetBasePath: staticfs.VersionedBasePath(),
-			OG:            shareOG(r, token, rec, payload),
+			AssetVersion:  s.assets.Version,
+			AssetBasePath: s.assets.basePath(),
+			OG:            s.shareOG(r, token, rec, payload),
 		},
 		Surface:          payload.Surface,
 		Selected:         payload.Selected,

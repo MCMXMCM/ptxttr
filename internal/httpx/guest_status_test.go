@@ -235,7 +235,7 @@ func TestGuestProfileCountsAreSharedButViewerCountsStayFresh(t *testing.T) {
 		if signedIn {
 			markTestRequestLoggedIn(req)
 		}
-		return srv.userPageData(ctx, req, author, "stats").CachedPostCount
+		return srv.Profile(ctx, srv.viewer(req), author, ProfileQuery{Section: "stats"}).CachedPostCount
 	}
 
 	saveNote(1)

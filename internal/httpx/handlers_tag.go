@@ -38,7 +38,7 @@ func (s *Server) handleTag(w http.ResponseWriter, r *http.Request) {
 	}
 	var data TagPageData
 	if status == 0 {
-		data = s.tagData(r.Context(), s.newTagPlan(r.Context(), req))
+		data = s.Tag(r.Context(), req)
 		data.BasePageData = s.basePageData(r, fmt.Sprintf("#%s", tag), "tag", "feed-shell")
 		data.ScopeAllURL = s.tagScopeURL(r, req, searchScopeAll)
 		data.ScopeNetworkURL = s.tagScopeURL(r, req, searchScopeNetwork)

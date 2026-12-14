@@ -12,7 +12,9 @@ import (
 	"ptxt-nstr/internal/store"
 )
 
-type tagRequest struct {
+type tagRequest = TagRequest
+
+type TagRequest struct {
 	Pubkey     string
 	SeedPubkey string
 	Tag        string
@@ -21,7 +23,7 @@ type tagRequest struct {
 	CursorID   string
 	Limit      int
 	Relays     []string
-	WoT        webOfTrustOptions
+	WoT        WebOfTrust
 }
 
 type tagPlan struct {

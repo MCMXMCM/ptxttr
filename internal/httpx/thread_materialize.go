@@ -68,6 +68,14 @@ func (s *Server) threadProjectionStatus(ctx context.Context, selectedID string) 
 	return threadProjectionReady, rootID
 }
 
+// PrefetchThread only queues work. The worker checks SQLite and skips fresh
+// conversations, so a UI can call this directly when keyboard focus settles.
+func (s *Server) PrefetchThread(viewer Viewer, id string) {
+	if id = nostrx.CanonicalHex64(id); id != "" {
+		s.enqueueInteractiveThreadMaterialization(viewer.Pubkey, id, viewer.Relays)
+	}
+}
+
 func (s *Server) enqueueInteractiveThreadMaterialization(viewer, selectedID string, relays []string) bool {
 	if s == nil || s.intentWarmer == nil {
 		return false
@@ -94,6 +102,14 @@ func (s *Server) materializeThread(ctx context.Context, viewer, selectedID strin
 		return
 	}
 	selectedID = thread.NormalizeHexEventID(selectedID)
+	if s.inProcess {
+		// Feed preloading and keyboard focus may pick the same note.
+		key := "threadMaterialize:" + selectedID
+		if !s.beginRefresh(key) {
+			return
+		}
+		defer s.endRefresh(key)
+	}
 	selected := s.eventFromStore(ctx, selectedID)
 	if selected == nil {
 		return
@@ -136,13 +152,23 @@ func (s *Server) materializeThread(ctx context.Context, viewer, selectedID strin
 		pubkeys = append(pubkeys, event.PubKey)
 	}
 	_ = s.store.PinHotThread(ctx, rootID, pinnedIDs, 24*time.Hour, 50)
-	for _, pubkey := range limitedStrings(uniqueNonEmptyStrings(pubkeys), maxWarmThreadProfileAuthors) {
+	authors := limitedStrings(uniqueNonEmptyStrings(pubkeys), maxWarmThreadProfileAuthors)
+	reactions := uniqueNonEmptyStrings([]string{rootID, selectedID})
+	if s.inProcess {
+		// Do not hold up the next thread on sequential profile and reaction
+		// queries. The regular worker can finish those after the queued trees.
+		s.warmAuthors(authors, relays)
+		s.enqueueWarmNotesForViewer(viewer, "noteReactions", reactions, relays)
+		s.metrics.Add("thread.materialize.complete", 1)
+		return
+	}
+	for _, pubkey := range authors {
 		if ctx.Err() != nil {
 			return
 		}
 		s.refreshAuthor(ctx, pubkey, relays)
 	}
-	for _, id := range limitedStrings(uniqueNonEmptyStrings([]string{rootID, selectedID}), 2) {
+	for _, id := range reactions {
 		if ctx.Err() != nil {
 			return
 		}

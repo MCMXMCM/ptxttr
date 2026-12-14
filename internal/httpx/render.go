@@ -1126,3 +1126,19 @@ func isWideRune(r rune) bool {
 		(r >= 0xff00 && r <= 0xff60) ||
 		(r >= 0xffe0 && r <= 0xffe6)
 }
+
+// ASCIITextLines wraps plain text at the same display widths as web notes.
+// The result shares cached storage and must be treated as read-only.
+func ASCIITextLines(content string, width int) []string {
+	return asciiTextLines(content, width)
+}
+
+// ASCIINotePreview returns the boxed lines and whether the note was collapsed.
+func ASCIINotePreview(width int, content string, truncate bool) ([]string, bool) {
+	preview := asciiNotePreviewFor(width, content, truncate)
+	return preview.Lines, preview.Collapsed
+}
+
+func ASCIIAuthor(width int, profiles map[string]nostrx.Profile, pubkey string) string {
+	return asciiAuthor(width, profiles, pubkey)
+}

@@ -42,7 +42,7 @@ func TestHandleStaticAssetVersionedCacheControl(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/static/"+staticfs.ReleaseVersion()+"/js/app/document-router.js", nil)
 	rr := httptest.NewRecorder()
 
-	var srv Server
+	srv := Server{assets: testWebAssets}
 	srv.handleStaticAsset(rr, req)
 
 	if rr.Code != http.StatusOK {
@@ -57,7 +57,7 @@ func TestHandleStaticAssetStaleVersionStillServesEmbeddedAsset(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/static/012345abcdef/css/app.css", nil)
 	rr := httptest.NewRecorder()
 
-	var srv Server
+	srv := Server{assets: testWebAssets}
 	srv.handleStaticAsset(rr, req)
 
 	if rr.Code != http.StatusOK {
@@ -75,7 +75,7 @@ func TestHandleStaticAssetLegacyCacheControl(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/static/js/app/document-router.js", nil)
 	rr := httptest.NewRecorder()
 
-	var srv Server
+	srv := Server{assets: testWebAssets}
 	srv.handleStaticAsset(rr, req)
 
 	if rr.Code != http.StatusOK {

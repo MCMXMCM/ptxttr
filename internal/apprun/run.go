@@ -1,6 +1,5 @@
-// Package apprun owns the shared Go application lifecycle used by the CLI and
-// the Electron sidecar. Keeping server construction here prevents the desktop
-// build from quietly drifting away from the local CLI server.
+// Package apprun owns the Go application lifecycle shared by the terminal,
+// local HTTP server and Electron sidecar.
 package apprun
 
 import (
@@ -33,10 +32,22 @@ type Instance struct {
 	done     chan error
 }
 
-// Start opens storage, constructs the application, binds cfg.Addr, and starts
-// serving. Binding happens synchronously so a desktop port collision is
-// reported to Electron instead of being lost in a background goroutine.
-func Start(ctx context.Context, cfg config.Config) (*Instance, error) {
+// Core is the application engine without an HTTP listener: storage, the relay
+// client, and the background workers. In-process front ends such as the
+// terminal UI call App directly instead of going through loopback HTTP.
+type Core struct {
+	App   *httpx.Server
+	Store *store.Store
+}
+
+// StartCore opens storage and constructs the application. Background workers
+// start immediately; no port is bound.
+func StartCore(ctx context.Context, cfg config.Config) (*Core, error) {
+	cfg.DesktopMode, cfg.ServerMode = true, "app"
+	return startCore(ctx, cfg, nil)
+}
+
+func startCore(ctx context.Context, cfg config.Config, assets *httpx.WebAssets) (*Core, error) {
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -66,19 +77,45 @@ func Start(ctx context.Context, cfg config.Config) (*Instance, error) {
 	cancelVersion()
 
 	nostrClient := nostrx.NewClient(cfg.DefaultRelays, cfg.RequestTimeout)
-	app, err := httpx.New(cfg, st, nostrClient)
+	var app *httpx.Server
+	if assets == nil {
+		app = httpx.NewCore(cfg, st, nostrClient)
+	} else {
+		app, err = httpx.New(cfg, st, nostrClient, *assets)
+		if err != nil {
+			return nil, err
+		}
+	}
+	cleanupStore = false
+	return &Core{App: app, Store: st}, nil
+}
+
+// Close stops background work and closes storage.
+func (c *Core) Close() error {
+	if c == nil {
+		return nil
+	}
+	if c.App != nil {
+		c.App.Close()
+	}
+	if c.Store != nil {
+		return c.Store.Close()
+	}
+	return nil
+}
+
+// Start opens storage, constructs the application, binds cfg.Addr, and starts
+// serving. Binding happens synchronously so a desktop port collision is
+// reported to Electron instead of being lost in a background goroutine.
+func Start(ctx context.Context, cfg config.Config, assets httpx.WebAssets) (*Instance, error) {
+	core, err := startCore(ctx, cfg, &assets)
 	if err != nil {
 		return nil, err
 	}
-	cleanupApp := true
-	defer func() {
-		if cleanupApp {
-			app.Close()
-		}
-	}()
-
+	app, st := core.App, core.Store
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
+		_ = core.Close()
 		return nil, err
 	}
 	httpServer := &http.Server{
@@ -99,8 +136,6 @@ func Start(ctx context.Context, cfg config.Config) (*Instance, error) {
 		instance.done <- err
 		close(instance.done)
 	}()
-	cleanupApp = false
-	cleanupStore = false
 	return instance, nil
 }
 

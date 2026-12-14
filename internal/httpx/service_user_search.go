@@ -16,37 +16,11 @@ import (
 const profileTimelinePageSize = 25
 const profileTimelineCacheScanLimit = 250
 
-// userHeaderPageData deliberately excludes timelines, reactions, follow lists,
-// and related-profile expansion so identity metadata can render independently
-// from the slower profile posts response.
-func (s *Server) userHeaderPageData(ctx context.Context, r *http.Request, pubkey string) UserPageData {
-	profile := s.profile(ctx, pubkey)
-	if profile.PubKey == "" {
-		profile.PubKey = pubkey
-	}
-	nip05Status := nostrx.NIP05VerificationResult("")
-	nip05Label := ""
-	if strings.TrimSpace(profile.NIP05) != "" {
-		if s.runtimeCapabilities().HostedGuestAdmission && anonymousRequestFromHTTP(r) {
-			nip05Status = s.cachedNIP05Verification(ctx, profile.NIP05, pubkey)
-		} else {
-			nip05Status = s.verifyNIP05Cached(ctx, profile.NIP05, pubkey)
-		}
-		nip05Label = nip05StatusLabel(nip05Status)
-	}
-	return UserPageData{
-		BasePageData:     s.userBasePageData(r, "User", "profile", "feed-shell"),
-		Profile:          profile,
-		NIP05Status:      nip05Status,
-		NIP05StatusLabel: nip05Label,
-	}
-}
-
-func (s *Server) userPageData(ctx context.Context, r *http.Request, pubkey string, fragment string) UserPageData {
-	cursor, _ := strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
-	cursorID := strings.TrimSpace(r.URL.Query().Get("cursor_id"))
-	relays := s.requestRelays(r)
-	guestStoreOnly := s.runtimeCapabilities().HostedGuestAdmission && anonymousRequestFromHTTP(r)
+// Profile returns a timeline or a single section for a decoded author key.
+func (s *Server) Profile(ctx context.Context, viewer Viewer, pubkey string, query ProfileQuery) UserPageData {
+	cursor, cursorID, fragment := query.Cursor, query.CursorID, query.Section
+	relays := viewer.Relays
+	guestStoreOnly := s.runtimeCapabilities().HostedGuestAdmission && normalizedViewerPubkey(viewer.Pubkey) == ""
 	if guestStoreOnly {
 		// Anonymous profile documents are authoritative cache views. Never let a
 		// crawler-selected relay header turn a guest page into synchronous relay
@@ -54,6 +28,13 @@ func (s *Server) userPageData(ctx context.Context, r *http.Request, pubkey strin
 		relays = nil
 	}
 	profile := s.profile(ctx, pubkey)
+	if query.FetchMissing && !guestStoreOnly && profile.EventID == "" && s.allowLegacyRelayBackend() {
+		s.refreshAuthor(ctx, pubkey, relays)
+		profile = s.profile(ctx, pubkey)
+	}
+	if profile.PubKey == "" {
+		profile.PubKey = pubkey
+	}
 	nip05Status := nostrx.NIP05VerificationResult("")
 	nip05Label := ""
 	if strings.TrimSpace(profile.NIP05) != "" {
@@ -64,12 +45,14 @@ func (s *Server) userPageData(ctx context.Context, r *http.Request, pubkey strin
 		}
 		nip05Label = nip05StatusLabel(nip05Status)
 	}
+	// Header-only navigation can render before the slower timeline and graph.
+	if fragment == "header" {
+		return UserPageData{Profile: profile, NIP05Status: nip05Status, NIP05StatusLabel: nip05Label}
+	}
 	userRelays := s.userRelays(ctx, pubkey)
 	contactRelays := nostrx.NormalizeRelayList(append(append([]string(nil), relays...), userRelays...), nostrx.MaxRelays)
-	followingQuery := r.URL.Query().Get("following_q")
-	followersQuery := r.URL.Query().Get("followers_q")
-	followingPage := pageFromQuery(r, "following_page")
-	followersPage := pageFromQuery(r, "followers_page")
+	followingQuery, followersQuery := query.Following, query.Followers
+	followingPage, followersPage := max(1, query.FollowingPage), max(1, query.FollowersPage)
 	following := FollowListView{Page: 1, PageSize: followListPageSize, CachedExact: true}
 	followers := FollowListView{Page: 1, PageSize: followListPageSize, CachedExact: true}
 	if fragment == "following" {
@@ -145,7 +128,6 @@ func (s *Server) userPageData(ctx context.Context, r *http.Request, pubkey strin
 	}
 	counts, countsErr := s.profileTimelineCounts(ctx, pubkey, guestStoreOnly)
 	data := UserPageData{
-		BasePageData:     s.userBasePageData(r, "User", "profile", "feed-shell"),
 		Profile:          profile,
 		NIP05Status:      nip05Status,
 		NIP05StatusLabel: nip05Label,
@@ -169,9 +151,6 @@ func (s *Server) userPageData(ctx context.Context, r *http.Request, pubkey strin
 		Cursor:           nextCursor,
 		CursorID:         nextID,
 		HasMore:          hasMore,
-	}
-	if data.Profile.PubKey == "" {
-		data.Profile.PubKey = pubkey
 	}
 	data.Profiles[pubkey] = data.Profile
 	return data
@@ -334,24 +313,15 @@ func hasProfileMedia(event nostrx.Event) bool {
 	return hasMediaContent(event.Content)
 }
 
-func (s *Server) searchPageData(ctx context.Context, r *http.Request) SearchPageData {
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	mode := normalizeSearchMode(r.URL.Query().Get("mode"))
-	cursor, _ := strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
-	cursorID := strings.TrimSpace(r.URL.Query().Get("cursor_id"))
-	req := feedRequest{
-		Pubkey:     viewerFromRequest(r),
-		SeedPubkey: seedPubkeyFromRequest(r),
-		Relays:     s.requestRelays(r),
-		WoT:        webOfTrustOptionsFromRequest(r),
-	}
-	base := s.basePageData(r, "Search", "search", "feed-shell")
+func (s *Server) Search(ctx context.Context, req Viewer, q SearchQuery) SearchPageData {
+	query := strings.TrimSpace(q.Text)
+	mode := normalizeSearchMode(q.Mode)
+	cursor, cursorID := q.Cursor, q.CursorID
 	data := SearchPageData{
-		BasePageData: base,
-		Query:        query,
-		Mode:         mode,
-		Scope:        searchScopeAll,
-		ScopeLabel:   searchScopeLabel(searchScopeAll),
+		Query:      query,
+		Mode:       mode,
+		Scope:      searchScopeAll,
+		ScopeLabel: searchScopeLabel(searchScopeAll),
 	}
 	if mode == searchModeUsers {
 		pubkeys, _ := s.store.SearchProfiles(ctx, store.SearchProfilesQuery{Text: query, Limit: 30})
@@ -363,7 +333,7 @@ func (s *Server) searchPageData(ctx context.Context, r *http.Request) SearchPage
 		return data
 	}
 	resolved := s.resolveRequestAuthors(ctx, req.Pubkey, req.SeedPubkey, req.Relays, req.WoT)
-	scope := normalizeSearchScope(r.URL.Query().Get("scope"), resolved.loggedOut, resolved.wotEnabled)
+	scope := normalizeSearchScope(q.Scope, resolved.loggedOut, resolved.wotEnabled)
 	var authors []string
 	if scope == searchScopeNetwork {
 		authors = resolved.authors
@@ -375,8 +345,6 @@ func (s *Server) searchPageData(ctx context.Context, r *http.Request) SearchPage
 	rt, rv := s.reactionMapsForEvents(ctx, combined, resolved.viewerForMuteFilter())
 	data.Scope = scope
 	data.ScopeLabel = searchScopeLabel(scope)
-	data.ScopeAllURL = searchScopeURL(r, searchScopeAll)
-	data.ScopeNetworkURL = searchScopeURL(r, searchScopeNetwork)
 	data.ShowScopeToggle = resolved.wotEnabled
 	data.Feed = events
 	data.ReferencedEvents = referenced

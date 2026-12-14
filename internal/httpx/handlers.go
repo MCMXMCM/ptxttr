@@ -48,12 +48,15 @@ func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
 	fragment := strings.TrimSpace(r.URL.Query().Get("fragment"))
-	if fragment == "header" {
-		s.render(w, "user_header", s.userHeaderPageData(r.Context(), r, pubkey))
-		return
-	}
-	data := s.userPageData(r.Context(), r, pubkey, fragment)
+	data := s.Profile(r.Context(), s.viewer(r), pubkey, ProfileQuery{
+		Page: pageFromHTTP(r), Section: fragment,
+		Following: r.URL.Query().Get("following_q"), Followers: r.URL.Query().Get("followers_q"),
+		FollowingPage: pageFromQuery(r, "following_page"), FollowersPage: pageFromQuery(r, "followers_page"),
+	})
+	data.BasePageData = s.userBasePageData(r, "User", "profile", "feed-shell")
 	switch fragment {
+	case "header":
+		s.render(w, "user_header", data)
 	case "stats":
 		s.render(w, "user_stats", data)
 	case "posts", "":
@@ -80,16 +83,6 @@ func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.render(w, "user", data)
 	}
-}
-
-// threadLongFormShouldOpenAsRead reports whether a NIP-23 long-form note
-// should use the reads view instead of the ASCII thread layout. When
-// back_read is set (replies opened from a read), the thread UI is kept.
-func threadLongFormShouldOpenAsRead(r *http.Request, selected *nostrx.Event) bool {
-	if selected == nil || selected.Kind != nostrx.KindLongForm {
-		return false
-	}
-	return r.URL.Query().Get("back_read") == ""
 }
 
 func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
@@ -150,9 +143,6 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 	defer s.observe("handler.thread", time.Now())
 	telemetryID := threadTelemetryIDFromRequest(r)
 	telemetryDone := false
-	publishTelemetry := func(stage, message string, percent int) {
-		s.publishThreadTelemetry(telemetryID, stage, message, percent)
-	}
 	completeTelemetry := func(message string) {
 		if telemetryDone {
 			return
@@ -166,22 +156,9 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 	if selectedID == "" {
 		selectedID = id
 	}
-	publishTelemetry("start", "received thread request", 5)
+	s.publishThreadTelemetry(telemetryID, "start", "received thread request", 5)
 	base := s.basePageData(r, "Thread", "thread", "feed-shell")
 	fragment := r.URL.Query().Get("fragment")
-	projectionState := threadProjectionMiss
-	foregroundRelayCtx := r.Context()
-	cancelForegroundRelay := func() {}
-	if fragment == "hydrate" && s.runtimeCapabilities().DesktopShell {
-		foregroundRelayCtx, cancelForegroundRelay = context.WithTimeout(r.Context(), 2*time.Second)
-	}
-	defer cancelForegroundRelay()
-	if fragment == "hydrate" {
-		hydrateStarted := time.Now()
-		defer func() {
-			s.metrics.Observe("thread.hydrate."+string(projectionState), time.Since(hydrateStarted))
-		}()
-	}
 	// Anonymous browser documents are authoritative SSR. A previous app-shell
 	// handoff required a second fragment request and could strand mobile Safari
 	// on a permanent loader when the fragment failed. Viewer-scoped fetches may
@@ -191,37 +168,19 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 		s.renderAppShellWithBase(w, r, base)
 		return
 	}
-	relays := s.requestRelays(r)
-	viewerPub, loggedOut := s.resolveViewer(viewerFromRequest(r), relays)
-	anonymousMembership := authorMembership{}
-	if loggedOut && s.runtimeCapabilities().HostedGuestAdmission {
-		anonymousMembership = s.defaultLoggedOutThreadAuthorMembership(r.Context())
+
+	opts := threadOptions{
+		id: id, selectedID: selectedID, fragment: fragment, page: pageFromHTTP(r),
+		treeNoteID:  thread.NormalizeHexEventID(r.URL.Query().Get("tree_note")),
+		telemetryID: telemetryID, deferTrust: threadRequestDefersWoT(r, fragment),
+		openArticle:  r.URL.Query().Get("back_read") == "",
+		guestPreview: fragment == "" && s.runtimeCapabilities().HostedGuestAdmission && cacheableAnonymousThreadDocument(r),
 	}
-	// UI fragments use relays for missing ancestry; fragment=replies alone stays
-	// store-first (selected, resolveEvent, and reply paging bodies).
-	allowThreadRelayFetch := s.allowThreadRelayFetch(viewerPub, loggedOut, fragment)
-	repliesPaginationFragment := fragment == "replies"
-	var selected *nostrx.Event
-	if repliesPaginationFragment {
-		publishTelemetry("cache", "checking local cache for selected note", 10)
-		selected = s.eventFromStore(r.Context(), selectedID)
-	}
+	viewer := s.viewer(r)
+	result := s.loadThread(r.Context(), viewer, opts)
+	selected := result.selected
 	if selected == nil {
-		if cached := s.eventFromStore(r.Context(), selectedID); cached != nil {
-			publishTelemetry("cache", "selected note found in local cache", 18)
-			selected = cached
-		}
-	}
-	if selected == nil {
-		if allowThreadRelayFetch {
-			publishTelemetry("relay_fetch", "selected note missing locally; asking relays", 18)
-		} else {
-			publishTelemetry("cache_miss", "selected note is not in local cache", 18)
-		}
-		selected = s.eventByIDEx(foregroundRelayCtx, selectedID, relays, allowThreadRelayFetch)
-	}
-	if selected == nil {
-		if fragment == "" && !loggedOut && !allowThreadRelayFetch {
+		if result.shell {
 			completeTelemetry("thread shell rendered without foreground relay fetch")
 			emitOEmbedDiscoveryHeaders(w, r)
 			s.renderAppShellWithBase(w, r, base)
@@ -246,39 +205,10 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if fragment == "hydrate" {
-		cacheStarted := time.Now()
-		projectionState, _ = s.threadProjectionStatus(r.Context(), selected.ID)
-		if projectionState == threadProjectionMiss && allowThreadRelayFetch && s.runtimeCapabilities().DesktopShell {
-			s.metrics.Add("thread.navigation.relay_path", 1)
-			s.runWithInteractiveRelayBudget(foregroundRelayCtx, "thread.navigation.foreground", func() {
-				s.materializeThread(foregroundRelayCtx, viewerPub, selected.ID, relays)
-			})
-			projectionState, _ = s.threadProjectionStatus(r.Context(), selected.ID)
-			// The foreground relay allowance is spent. Render the best durable
-			// projection now and let the intent lane complete missing context.
-			allowThreadRelayFetch = false
-			if projectionState != threadProjectionReady {
-				_ = s.enqueueInteractiveThreadMaterialization(viewerPub, selected.ID, relays)
-			}
-		}
-		w.Header().Set("X-Ptxt-Thread-Cache", string(projectionState))
-		w.Header().Add("Server-Timing", fmt.Sprintf("thread-cache;desc=\"%s\";dur=%.2f", projectionState, float64(time.Since(cacheStarted).Microseconds())/1000))
-		s.metrics.Add("thread.cache."+string(projectionState), 1)
-		if projectionState != threadProjectionMiss {
-			// A locally coherent graph is immediately renderable. Relay freshness is
-			// stale-while-revalidate and must not sit on the navigation request.
-			allowThreadRelayFetch = false
-			if projectionState == threadProjectionStale && s.runtimeCapabilities().DesktopShell {
-				_ = s.enqueueInteractiveThreadMaterialization(viewerPub, selected.ID, relays)
-			}
-		} else if allowThreadRelayFetch {
-			s.metrics.Add("thread.navigation.relay_path", 1)
-		}
+		w.Header().Set("X-Ptxt-Thread-Cache", string(result.projection))
+		w.Header().Add("Server-Timing", fmt.Sprintf("thread-cache;desc=\"%s\";dur=%.2f", result.projection, float64(result.cacheTime.Microseconds())/1000))
 	}
-	// The explicitly requested note is thread context, not a candidate reply.
-	// Guests may open any locally cached root/selected note; WoT applies below
-	// to reply ordering and disclosure. This remains store-only for guests.
-	if threadLongFormShouldOpenAsRead(r, selected) {
+	if opts.openArticle && selected.Kind == nostrx.KindLongForm {
 		readPath := "/reads/" + selected.ID
 		if fragment != "" {
 			w.Header().Set("X-Ptxt-Navigate", readPath)
@@ -292,507 +222,29 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, readPath, http.StatusFound)
 		return
 	}
-	backThreadID := r.URL.Query().Get("back")
-	backNoteID := r.URL.Query().Get("back_note")
-	backReadID := r.URL.Query().Get("back_read")
-	treeNoteID := thread.NormalizeHexEventID(r.URL.Query().Get("tree_note"))
-	var hydrateStoreFirst bool
-	threadRelays := s.threadHydrationRelays(r.Context(), viewerPub, nil, selected, relays)
-	publishTelemetry("relays", fmt.Sprintf("using %d relay hints for thread context", len(threadRelays)), 26)
-	resolvedByID := map[string]*nostrx.Event{selected.ID: selected}
-	missingByID := map[string]bool{}
-	var pathRoot *nostrx.Event
-	if id != "" && id != selected.ID {
-		if repliesPaginationFragment {
-			pathRoot = s.eventFromStore(r.Context(), id)
-		} else {
-			pathRoot = s.threadContextEventByIDEx(r.Context(), id, threadRelays, allowThreadRelayFetch)
-		}
-		if pathRoot != nil {
-			resolvedByID[pathRoot.ID] = pathRoot
-		}
-	}
-	resolveEvent := func(id string) *nostrx.Event {
-		id = thread.NormalizeHexEventID(id)
-		if id == "" {
-			return nil
-		}
-		if event, ok := resolvedByID[id]; ok {
-			return event
-		}
-		if missingByID[id] {
-			return nil
-		}
-		var event *nostrx.Event
-		if repliesPaginationFragment {
-			event = s.eventFromStore(r.Context(), id)
-		} else {
-			event = s.threadContextEventByIDEx(r.Context(), id, threadRelays, allowThreadRelayFetch)
-		}
-		if event == nil {
-			missingByID[id] = true
-			return nil
-		}
-		resolvedByID[id] = event
-		return event
-	}
-	// Hydrate navigations from the feed often land on a reply before its parent
-	// chain is in the store; prefetch tagged ancestors from relays first so root
-	// resolution and focus mode are correct on the first response.
-	if fragment == "hydrate" && allowThreadRelayFetch &&
-		!s.threadHydrateStoreFirst(r.Context(), fragment, probableThreadRootID(*selected)) {
-		earlyCandidates := collectThreadChainCandidates("", *selected, nil)
-		if len(earlyCandidates) > 0 {
-			publishTelemetry("ancestry", fmt.Sprintf("fetching %d tagged ancestor notes", len(earlyCandidates)), 34)
-			for id, event := range s.eventsByIDEx(r.Context(), earlyCandidates, threadRelays, true) {
-				if event != nil {
-					resolvedByID[id] = event
-				}
-			}
-		}
-	}
-	root, parentID := applyThreadRootAnchor(*selected, resolveEvent)
-	if pathRoot != nil {
-		root = pathRoot
-		parentID = thread.ParentID(root.ID, *selected)
-		if parentID != "" && parentID != root.ID && parentID != selected.ID {
-			_ = resolveEvent(parentID)
-		}
-	}
-	if fragment == "hydrate" {
-		hydrateStoreFirst = projectionState != threadProjectionMiss || s.threadHydrateStoreFirst(r.Context(), fragment, root.ID)
-		if hydrateStoreFirst {
-			s.metrics.Add("thread.hydrate.store_first", 1)
-		}
-	}
-	if fragment == "" && s.runtimeCapabilities().HostedGuestAdmission && cacheableAnonymousThreadDocument(r) {
-		s.renderAnonymousThreadDocument(w, r, base, *root, *selected, parentID, relays, resolveEvent, anonymousMembership)
+	if preview := result.preview; preview != nil {
+		s.renderAnonymousThreadDocument(w, r, base, *preview.root, *selected, preview.parentID, viewer.Relays, preview.resolve, preview.membership)
 		return
 	}
-	threadRelays = s.threadHydrationRelays(r.Context(), viewerPub, root, selected, relays)
-	refreshIDs := []string{root.ID, selected.ID}
-	if parentID != "" && parentID != root.ID {
-		refreshIDs = append(refreshIDs, parentID)
-	}
-	if allowThreadRelayFetch && !hydrateStoreFirst {
-		publishTelemetry("warm", "warming root and selected note in the background", 42)
-		s.warmThreadForViewer(viewerPub, refreshIDs, threadRelays)
-	}
-	cursor, _ := strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
-	cursorID := r.URL.Query().Get("cursor_id")
-	// Initial thread renders and hydrate requests assemble the selected branch
-	// first, then a bounded OP-rooted context, so deep reply navigations do not
-	// depend on a shallow root/selected direct-reply page.
-	fullReplyWalk := !repliesPaginationFragment && cursor == 0 && cursorID == ""
-	// Guest threads are strictly cache-only. A public hydrate request must not
-	// turn into synchronous relay reads or enqueue relay context work.
-	threadRepliesStoreOnly := (loggedOut && s.runtimeCapabilities().HostedGuestAdmission) || repliesPaginationFragment || hydrateStoreFirst
-	if loggedOut && s.runtimeCapabilities().HostedGuestAdmission && fragment == "hydrate" {
-		s.metrics.Add("thread.anonymous_hydrate.store_only", 1)
-	}
-	var replies []nostrx.Event
-	var fullReplies []nostrx.Event
-	parentByID := map[string]string{}
-	var nextCursor int64
-	var nextID string
-	var hasMore bool
-	hydrateRootChildrenIncomplete := false
-	if fullReplyWalk {
-		publishTelemetry("replies", "loading cached reply tree", 52)
-		assembly := s.loadThreadAssembly(r.Context(), *root, *selected, threadRepliesStoreOnly, threadRelays, resolveEvent, fragment == "hydrate" && hydrateStoreFirst)
-		fullReplies = assembly.TreeReplies
-		replies = assembly.TreeReplies
-		parentByID = assembly.ParentByID
-		nextCursor, nextID, hasMore = assembly.NextCursor, assembly.NextCursorID, assembly.HasMore
-		hydrateRootChildrenIncomplete = assembly.Incomplete
-	} else {
-		publishTelemetry("replies", "loading direct replies", 52)
-		// Always load direct replies to the thread root so BuildSelected can place
-		// the URL-selected note in the tree. When selected != root, we also need
-		// direct replies to selected (focus descendants); merging both avoids an
-		// empty linear list when findFocusPath fails (e.g. missing ancestor in the
-		// store) while still showing the OP's top-level conversation.
-		replyParents := []string{root.ID}
-		replies, nextCursor, nextID, hasMore = s.threadRepliesPage(r.Context(), cursor, cursorID, 25, threadRepliesStoreOnly, threadRelays, replyParents...)
-		if selected.ID != root.ID && cursor == 0 && cursorID == "" {
-			subReplies, subNext, subNextID, subHasMore := s.threadRepliesPage(
-				r.Context(), 0, "", 25, threadRepliesStoreOnly, threadRelays, selected.ID,
-			)
-			replies = mergeThreadReplyPages(replies, subReplies)
-			if !hasMore && subHasMore {
-				nextCursor, nextID = subNext, subNextID
-			}
-			hasMore = hasMore || subHasMore
-		}
-	}
 
-	var mutedForThread map[string]struct{}
-	var mutedLoadErr error
-	if !loggedOut && viewerPub != "" {
-		mutedForThread, mutedLoadErr = s.viewerMutePubkeySet(r.Context(), viewerPub)
-		if mutedLoadErr != nil {
-			// Fail-open: still show replies if mute projection cannot be read. Feeds/search
-			// use filterFeedEventsByViewerMutes (fail-closed) instead to avoid briefly showing
-			// muted authors when the DB is unhealthy.
-			slog.Warn("thread: viewer mutes load failed", "viewer", short(viewerPub), "err", mutedLoadErr)
-		} else {
-			replies = s.filterEventsByViewerMutedSet(replies, mutedForThread)
-			if fullReplyWalk {
-				fullReplies = s.filterEventsByViewerMutedSet(fullReplies, mutedForThread)
-			}
-		}
-	}
-	wot := webOfTrustOptionsFromRequest(r)
-	var resolvedWoT requestAuthors
-	var wotMembership authorMembership
-	if loggedOut {
-		seed, _ := nostrx.DecodeIdentifier(defaultLoggedOutWOTSeedNPub)
-		resolvedWoT = requestAuthors{
-			userPubkey:      viewerPub,
-			wotViewerPubkey: seed,
-			loggedOut:       true,
-			wotEnabled:      true,
-			seedWOTEnabled:  true,
-		}
-		// The guest scope is already a membership; sorting it back into an
-		// author list only to hash it again cost more than the render.
-		wotMembership = anonymousMembership
-	} else if threadRequestDefersWoT(r, fragment) {
-		if wot.Enabled {
-			publishTelemetry("authors", "deferring trust filtering until after thread render", 62)
-		} else {
-			publishTelemetry("authors", "skipping trust filtering for this thread", 62)
-		}
-		resolvedWoT = requestAuthors{
-			userPubkey: viewerPub,
-			loggedOut:  loggedOut,
-			wotEnabled: wot.Enabled,
-		}
-	} else {
-		publishTelemetry("authors", "checking optional trust metadata", 62)
-		resolvedWoT = s.resolveRequestAuthors(r.Context(), viewerPub, seedPubkeyFromRequest(r), relays, wot)
-	}
-	if !loggedOut {
-		wotMembership = newAuthorMembership(resolvedWoT.allAuthors)
-	}
-	woTApply := s.applyThreadWoT(
-		r, fragment, resolvedWoT.wotEnabled,
-		replies, fullReplies, fullReplyWalk,
-		root, selected, parentID, parentByID,
-		wotMembership, resolveEvent,
-	)
-	replies = woTApply.Replies
-	fullReplies = woTApply.FullReplies
-	filteredReplies := woTApply.FilteredReplies
-	parentByID = woTApply.ParentByID
-	wotEnabled := woTApply.Enabled
-	wotDeferred := woTApply.Deferred
-	var filteredReplyNodes []thread.Node
-	skipStoreThreadReplyStatsMerge := mutedLoadErr == nil && len(mutedForThread) > 0
-	// When mutes hide replies, store reply stats still count muted authors; skip that merge only (direct counts stay from buildThreadDirectReplyCounts).
-
-	all := append([]nostrx.Event(nil), *root, *selected)
-	if fullReplyWalk {
-		all = append(all, fullReplies...)
-	} else {
-		all = append(all, replies...)
-	}
-	var referenced map[string]nostrx.Event
-	var allWithRefs []nostrx.Event
-	publishTelemetry("references", "hydrating quoted and reposted notes", 70)
-	referenced, allWithRefs = s.threadReferencedHydration(r.Context(), all, threadRelays, threadRepliesStoreOnly, allowThreadRelayFetch)
-	if fragment == "hydrate" && !hydrateStoreFirst && allowThreadRelayFetch {
-		warmReplies := replies
-		if fullReplyWalk {
-			warmReplies = fullReplies
-		}
-		s.scheduleThreadHydrateContextWarm(root.ID, *selected, warmReplies, threadRelays)
-	}
-	needsParticipants := fragment == "" || fragment == "participants" || fragment == "hydrate"
-	needsView := fragment != "participants"
-	needsReplyCounts := fragment == "" || fragment == "summary" || fragment == "tree" || fragment == "focus" || fragment == "ancestors" || fragment == "replies" || fragment == "hydrate"
-
-	profileEvents := append([]nostrx.Event(nil), allWithRefs...)
-
-	view := thread.View{}
-	treeData := ThreadTreeData{}
-	replyCounts := map[string]int{}
-	hiddenReplies := 0
-	totalReplyCount := 0
-	selectedDepth := 0
-	treeSelectedID := selected.ID
-	if treeNoteID != "" {
-		treeSelectedID = treeNoteID
-	}
-	traversalPath := []nostrx.Event{*root}
-	chainReplyEvents := replies
-	if fullReplyWalk {
-		chainReplyEvents = fullReplies
-	}
-	chainCandidates := collectThreadChainCandidates(root.ID, *selected, chainReplyEvents)
-	if len(chainCandidates) > 0 {
-		var prefetched map[string]*nostrx.Event
-		if fragment == "hydrate" && allowThreadRelayFetch && !hydrateStoreFirst {
-			prefetched = s.eventsByIDEx(r.Context(), chainCandidates, threadRelays, true)
-		} else {
-			prefetched = s.eventsByIDFromStore(r.Context(), chainCandidates)
-		}
-		for _, candidateID := range chainCandidates {
-			if prefetched[candidateID] != nil {
-				resolvedByID[candidateID] = prefetched[candidateID]
-			}
-		}
-	}
-	if fragment == "hydrate" && allowThreadRelayFetch && needsView && cursor == 0 && cursorID == "" && !repliesPaginationFragment {
-		prevRootID := root.ID
-		root, parentID = applyThreadRootAnchor(*selected, resolveEvent)
-		if root.ID != prevRootID {
-			if fullReplyWalk {
-				assembly := s.loadThreadAssembly(r.Context(), *root, *selected, threadRepliesStoreOnly, threadRelays, resolveEvent, fragment == "hydrate" && hydrateStoreFirst)
-				fullReplies = assembly.TreeReplies
-				replies = assembly.TreeReplies
-				parentByID = assembly.ParentByID
-				nextCursor, nextID, hasMore = assembly.NextCursor, assembly.NextCursorID, assembly.HasMore
-				hydrateRootChildrenIncomplete = assembly.Incomplete
-			} else {
-				replyParents := []string{root.ID}
-				replies, nextCursor, nextID, hasMore = s.threadRepliesPage(r.Context(), cursor, cursorID, 25, threadRepliesStoreOnly, threadRelays, replyParents...)
-				if selected.ID != root.ID {
-					subReplies, subNext, subNextID, subHasMore := s.threadRepliesPage(
-						r.Context(), 0, "", 25, threadRepliesStoreOnly, threadRelays, selected.ID,
-					)
-					replies = mergeThreadReplyPages(replies, subReplies)
-					if !hasMore && subHasMore {
-						nextCursor, nextID = subNext, subNextID
-					}
-					hasMore = hasMore || subHasMore
-				}
-			}
-			if mutedLoadErr == nil && len(mutedForThread) > 0 {
-				replies = s.filterEventsByViewerMutedSet(replies, mutedForThread)
-				if fullReplyWalk {
-					fullReplies = s.filterEventsByViewerMutedSet(fullReplies, mutedForThread)
-				}
-			}
-			woTApply = s.applyThreadWoT(
-				r, fragment, resolvedWoT.wotEnabled,
-				replies, fullReplies, fullReplyWalk,
-				root, selected, parentID, parentByID,
-				wotMembership, resolveEvent,
-			)
-			replies = woTApply.Replies
-			fullReplies = woTApply.FullReplies
-			filteredReplies = woTApply.FilteredReplies
-			parentByID = woTApply.ParentByID
-			wotEnabled = woTApply.Enabled
-			wotDeferred = woTApply.Deferred
-			all = append([]nostrx.Event(nil), *root, *selected)
-			if fullReplyWalk {
-				all = append(all, fullReplies...)
-			} else {
-				all = append(all, replies...)
-			}
-			referenced, allWithRefs = s.threadReferencedHydration(r.Context(), all, threadRelays, threadRepliesStoreOnly, allowThreadRelayFetch)
-			profileEvents = append([]nostrx.Event(nil), allWithRefs...)
-			chainReplyEvents = replies
-			if fullReplyWalk {
-				chainReplyEvents = fullReplies
-			}
-		}
-	}
-	if loggedOut && s.runtimeCapabilities().HostedGuestAdmission && len(anonymousMembership.exact) > 0 {
-		// Logged-out scope filtering must retain every ancestor needed to attach
-		// an in-scope reply to the note it actually answers. Author-only filtering
-		// drops those bridge notes and repairThreadParentMap then promotes their
-		// children to the root, flattening and misrepresenting the conversation.
-		replySource := replies
-		if fullReplyWalk {
-			replySource = fullReplies
-		}
-		var parent *nostrx.Event
-		if parentID != "" && root != nil && parentID != root.ID {
-			parent = resolveEvent(parentID)
-		}
-		anonymousPartition := partitionThreadRepliesByWoT(
-			replySource,
-			root.ID,
-			root,
-			selected,
-			parent,
-			repairThreadParentMap(root.ID, replySource, parentByID),
-			anonymousMembership,
-			resolveEvent,
-		)
-		replies = anonymousPartition.TreeReplies
-		if fullReplyWalk {
-			fullReplies = anonymousPartition.TreeReplies
-		}
-		filteredReplies = mergeUniqueThreadEvents(filteredReplies, anonymousPartition.FilteredReplies)
-		parentByID = repairThreadParentMap(root.ID, replies, parentByID)
-		woTApply.Replies = replies
-		woTApply.FullReplies = fullReplies
-		woTApply.FilteredReplies = filteredReplies
-		woTApply.ParentByID = parentByID
-		woTApply.Enabled = true
-		woTApply.Deferred = false
-		wotEnabled = true
-		wotDeferred = false
-	}
-	if needsView {
-		publishTelemetry("view", "building focused thread view", 78)
-		// mutedForThread is nil on load error (fail-open) and when the set is empty.
-		viewReplyEvents := replies
-		if fullReplyWalk {
-			viewReplyEvents = fullReplies
-		}
-		viewReplies := buildThreadViewReplies(*root, *selected, viewReplyEvents, resolveEvent, mutedForThread)
-		viewParentByID := repairThreadParentMap(root.ID, viewReplies, parentByID)
-		view = thread.BuildSelectedWithParents(*root, *selected, viewReplies, viewParentByID)
-		selectedDepth = selectedDepthFromRoot(*root, *selected, view, resolveEvent)
-		traversalPath = buildTraversalPath(*root, *selected, view, resolveEvent)
-		// Tree view is always rooted at the thread OP (full reply tree to thread.MaxDepth);
-		// URL path / hash only affects TreeSelectedID (highlight), not the subtree root.
-		if fragment != "hydrate" {
-			if fullReplyWalk {
-				treeData = buildThreadTreeDataFromRepliesWithParents(*root, fullReplies, repairThreadParentMap(root.ID, fullReplies, parentByID))
-			} else if !repliesPaginationFragment {
-				treeData = s.buildThreadTreeData(r.Context(), *root, repliesPaginationFragment, threadRelays, mutedForThread)
-			}
-		}
-		profileEvents = appendThreadProfileEvents(profileEvents, view, traversalPath)
-		profileEvents = appendThreadTreeProfileEvents(profileEvents, treeData)
-		totalReplyCount = view.ReplyCount
-		hiddenReplies = len(view.HiddenAncestors)
-		if needsReplyCounts {
-			replyCounts = buildThreadDirectReplyCounts(view, all)
-			if !skipStoreThreadReplyStatsMerge {
-				if stats, err := s.store.ReplyStatsByNoteIDs(r.Context(), extractEventIDs(appendThreadTreeEvents(all, treeData))); err == nil {
-					for id, stat := range stats {
-						replyCounts[id] = stat.DirectReplies
-						if id == root.ID {
-							if stat.DirectReplies > totalReplyCount {
-								totalReplyCount = stat.DirectReplies
-							}
-							if stat.DescendantReplies > totalReplyCount {
-								totalReplyCount = stat.DescendantReplies
-							}
-						}
-					}
-				}
-			}
-		}
-		view.ReplyCount = totalReplyCount
-		if wotEnabled && len(filteredReplies) > 0 {
-			filteredReplyNodes = woTApply.buildFilteredReplyNodes(view, selectedDepth, root.ID)
-			profileEvents = appendUniqueThreadEvents(profileEvents, filteredReplies)
-		}
-	}
-	if needsParticipants && len(filteredReplies) > 0 {
-		profileEvents = appendUniqueThreadEvents(profileEvents, filteredReplies)
-	}
-	focusOtherReplyNodes := []thread.Node(nil)
-	if needsView && view.FocusMode && fragment != "replies" {
-		focusOtherReplyNodes = linearThreadOtherReplyNodes(view)
-	}
-	linearReplyNodes := []thread.Node(nil)
-	if needsView {
-		linearReplyNodes = linearThreadReplyNodes(view)
-	}
-	if allowThreadRelayFetch {
-		s.warmAuthors(limitedStrings(extractPubkeys(profileEvents), maxWarmThreadProfileAuthors), threadRelays)
-	}
-	publishTelemetry("profiles", "loading display names and avatars", 88)
-	profiles := s.profilesFor(r.Context(), profileEvents)
-	participants := []ThreadParticipant(nil)
-	expandedParticipants := []ThreadParticipant(nil)
-	if needsParticipants {
-		participants = threadParticipants(all, profiles, 8)
-		if len(filteredReplies) > 0 {
-			expandedEvents := appendUniqueThreadEvents(append([]nostrx.Event(nil), all...), filteredReplies)
-			expandedParticipants = threadParticipants(expandedEvents, profiles, 8)
-		}
-	}
-	if len(referenced) > 0 {
-		for id, count := range s.replyCounts(r.Context(), mapEvents(referenced)) {
-			if _, exists := replyCounts[id]; exists {
-				continue
-			}
-			replyCounts[id] = count
-		}
-	}
-	reactionEvents := collectThreadNotesForReactions(view, all)
-	publishTelemetry("render", "rendering thread HTML", 94)
-	// Thread SSR is publicly cached keyed by URL only, so we must never bake
-	// viewer-specific reactions in here. The client refills viewer state from
-	// /api/reaction-stats in thread.js initThreadPage().
-	reactionTotals, reactionViewers := s.reactionMapsForEvents(r.Context(), reactionEvents, "")
-
-	selectedExpectsFocus := threadSelectedExpectsFocusView(*selected)
-	threadResponseStatus := ThreadRenderReady
-	if (selectedExpectsFocus && !view.FocusMode) || hydrateRootChildrenIncomplete {
-		threadResponseStatus = ThreadRenderPartial
-		s.metrics.Add("thread.response.partial", 1)
-	}
-	renderResult := ThreadRenderResult{
-		Status:         threadResponseStatus,
-		Root:           root,
-		Selected:       selected,
-		Ancestors:      traversalPath,
-		VisibleReplies: append([]nostrx.Event(nil), replies...),
-		HiddenReplies:  append([]nostrx.Event(nil), filteredReplies...),
-		Cursor:         nextCursor,
-		CursorID:       nextID,
-		HasMore:        hasMore,
-		Generation:     s.currentGuestGeneration(r.Context()),
-	}
-	w.Header().Set("X-Ptxt-Thread-Status", string(renderResult.Status))
-	w.Header().Set("X-Ptxt-Route-Status", string(renderResult.Status))
-
-	data := ThreadPageData{
-		BasePageData:         s.basePageData(r, "Thread", "thread", "feed-shell"),
-		RouteContextJSON:     appShellRouteContextJSON(r),
-		AppBootstrapJSON:     s.appShellBootstrapJSON(r, base),
-		Thread:               view,
-		Tree:                 treeData,
-		ReferencedEvents:     referenced,
-		ReplyCounts:          replyCounts,
-		ReactionTotals:       reactionTotals,
-		ReactionViewers:      reactionViewers,
-		Profiles:             profiles,
-		Participants:         participants,
-		ExpandedParticipants: expandedParticipants,
-		SelectedID:           selected.ID,
-		TreeSelectedID:       treeSelectedID,
-		SelectedDepth:        selectedDepth,
-		TraversalPath:        traversalPath,
-		FocusOtherReplyNodes: focusOtherReplyNodes,
-		LinearReplyNodes:     linearReplyNodes,
-		RootID:               root.ID,
-		ParentID:             parentID,
-		BackThreadID:         backThreadID,
-		BackNoteID:           backNoteID,
-		BackReadID:           backReadID,
-		FocusedView:          view.FocusMode,
-		SelectedExpectsFocus: selectedExpectsFocus,
-		HiddenReplies:        hiddenReplies,
-		ReplyCursor:          nextCursor,
-		ReplyCursorID:        nextID,
-		HasMore:              hasMore,
-		FilteredReplies:      filteredReplies,
-		FilteredReplyNodes:   filteredReplyNodes,
-		WebOfTrustEnabled:    wotEnabled,
-		WebOfTrustFiltered:   len(filteredReplies),
-		WebOfTrustDeferred:   wotDeferred,
-	}
-	if loggedOut && s.runtimeCapabilities().HostedGuestAdmission && fragment != "" {
+	w.Header().Set("X-Ptxt-Thread-Status", string(result.Status))
+	w.Header().Set("X-Ptxt-Route-Status", string(result.Status))
+	data := result.Data
+	data.BasePageData = base
+	data.RouteContextJSON = appShellRouteContextJSON(r)
+	data.AppBootstrapJSON = s.appShellBootstrapJSON(r, base)
+	data.BackThreadID = r.URL.Query().Get("back")
+	data.BackNoteID = r.URL.Query().Get("back_note")
+	data.BackReadID = r.URL.Query().Get("back_read")
+	if result.loggedOut && s.runtimeCapabilities().HostedGuestAdmission && fragment != "" {
 		// Guest fragments, like the guest document, are store-only renders of
 		// the URL, so the edge can share them.
 		setAnonymousRouteCache(w, r)
 	}
 	switch fragment {
 	case "hydrate":
-		setPaginationHeaders(w, nextCursor, nextID, hasMore)
-		if (selectedExpectsFocus && !data.FocusedView) || hydrateRootChildrenIncomplete {
+		setPaginationHeaders(w, data.ReplyCursor, data.ReplyCursorID, data.HasMore)
+		if result.Status == ThreadRenderPartial {
 			w.Header().Set("X-Ptxt-Thread-Incomplete", "1")
 		}
 		s.render(w, "thread_hydrate", data)
@@ -810,15 +262,15 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "thread_ancestors_fragment", data)
 		return
 	case "replies":
-		setPaginationHeaders(w, nextCursor, nextID, hasMore)
+		setPaginationHeaders(w, data.ReplyCursor, data.ReplyCursorID, data.HasMore)
 		s.render(w, "thread_reply_items", data)
 		return
 	case "participants":
 		s.render(w, "thread_right_rail", data)
 		return
 	}
-	data.OG = threadOG(r, *selected, profiles)
-	threadETag := threadPageETag(selected.ID, totalReplyCount, threadRenderCacheIDs(data)...)
+	data.OG = s.threadOG(r, *selected, data.Profiles)
+	threadETag := threadPageETag(selected.ID, data.Thread.ReplyCount, threadRenderCacheIDs(data)...)
 	cacheableThreadDocument := cacheableAnonymousThreadDocument(r)
 	if cacheableThreadDocument && !s.runtimeCapabilities().HostedGuestAdmission && r.URL.Query().Has("selected") {
 		// Hosted guests share ?selected= documents through the anonymous
@@ -837,7 +289,7 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 	}
 	emitOEmbedDiscoveryHeaders(w, r)
 	if shouldRenderInstantView(r, selected.Content, selected.Kind) {
-		s.render(w, "telegram_instant_view", buildInstantViewData(r, *selected, profiles, data.OG))
+		s.render(w, "telegram_instant_view", buildInstantViewData(r, *selected, data.Profiles, data.OG))
 		return
 	}
 	s.render(w, "thread", data)
@@ -975,7 +427,7 @@ func (s *Server) renderAnonymousThreadDocument(
 	if data.FocusedView {
 		data.FocusOtherReplyNodes = linearThreadOtherReplyNodes(view)
 	}
-	data.OG = threadOG(r, selected, profiles)
+	data.OG = s.threadOG(r, selected, profiles)
 	threadETag := threadPageETag(selected.ID, totalReplyCount, threadRenderCacheIDs(data)...)
 	if matchesETag(r, threadETag) {
 		writeThreadPageNotModified(w, threadETag)
@@ -1089,7 +541,7 @@ func buildInstantViewData(r *http.Request, selected nostrx.Event, profiles map[s
 // (description). Falls back gracefully when the author profile is missing.
 // Notes with exactly one image use the image itself for og:image; notes without
 // image media point at /og/<id>.png for a content-rendered card.
-func threadOG(r *http.Request, selected nostrx.Event, profiles map[string]nostrx.Profile) OpenGraphMeta {
+func (s *Server) threadOG(r *http.Request, selected nostrx.Event, profiles map[string]nostrx.Profile) OpenGraphMeta {
 	authorName := ""
 	if profile, ok := profiles[selected.PubKey]; ok && (profile.Display != "" || profile.Name != "") {
 		authorName = nostrx.DisplayName(profile)
@@ -1121,7 +573,7 @@ func threadOG(r *http.Request, selected nostrx.Event, profiles map[string]nostrx
 	if image == "" {
 		image = absoluteURL(r, "/og/"+selected.ID+".png")
 		if image == "" {
-			image = ogImageForProfile(r, selected.PubKey, profiles[selected.PubKey])
+			image = s.ogImageForProfile(r, selected.PubKey, profiles[selected.PubKey])
 		}
 	}
 	return OpenGraphMeta{

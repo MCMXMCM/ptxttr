@@ -15,11 +15,19 @@ var BunkerURI = class _BunkerURI {
   constructor(uri) {
     const url2 = new URL(uri);
     const params = new URLSearchParams(url2.search);
-    const pubkey = url2.hostname || url2.pathname.slice(2);
+    const pubkey = (url2.hostname || url2.pathname.slice(2)).toLowerCase();
     const relays = params.getAll("relay");
     const secret = params.get("secret") ?? void 0;
-    if (!pubkey) {
-      throw new Error("Invalid bunker URI");
+    if (url2.protocol !== "bunker:") {
+      throw new Error("Invalid bunker URI: expected a bunker:// URI");
+    }
+    if (!/^[0-9a-f]{64}$/.test(pubkey)) {
+      throw new Error("Invalid bunker URI: expected a hex pubkey");
+    }
+    for (const relay of relays) {
+      if (!/^wss?:\/\//.test(relay)) {
+        throw new Error(`Invalid bunker URI: ${relay} is not a relay URL`);
+      }
     }
     this.pubkey = pubkey;
     this.relays = relays;
@@ -48,1491 +56,6 @@ var BunkerURI = class _BunkerURI {
       search.set("secret", data.secret);
     }
     return `bunker://${data.pubkey}?${search.toString()}`;
-  }
-};
-
-// node_modules/@nostrify/nostrify/dist/NBrowserSigner.js
-var NBrowserSigner = class {
-  #timeout;
-  constructor(opts) {
-    this.#timeout = opts?.timeout ?? 3e3;
-  }
-  /** Wait for `globalThis.nostr` to become available, polling every 100ms up to the configured timeout. */
-  async awaitNostr() {
-    const nostr = globalThis.nostr;
-    if (nostr) {
-      return nostr;
-    }
-    const deadline = Date.now() + this.#timeout;
-    return new Promise((resolve, reject) => {
-      const interval = setInterval(() => {
-        const nostr2 = globalThis.nostr;
-        if (nostr2) {
-          clearInterval(interval);
-          resolve(nostr2);
-        } else if (Date.now() >= deadline) {
-          clearInterval(interval);
-          reject(new Error("Browser extension not available"));
-        }
-      }, 100);
-    });
-  }
-  async getPublicKey() {
-    const nostr = await this.awaitNostr();
-    const pubkey = await nostr.getPublicKey();
-    if (typeof pubkey !== "string") {
-      throw new Error(`Nostr public key retrieval failed: expected string, got ${JSON.stringify(pubkey)}`);
-    }
-    return pubkey;
-  }
-  async signEvent(event) {
-    const nostr = await this.awaitNostr();
-    const signed = await nostr.signEvent(event);
-    if (typeof signed !== "object" || !signed.id || !signed.pubkey || !signed.sig) {
-      throw new Error(
-        `Nostr event signing failed: expected object with id, pubkey, and sig, got ${JSON.stringify(signed)}`
-      );
-    }
-    return signed;
-  }
-  async getRelays() {
-    const nostr = await this.awaitNostr();
-    if (!nostr.getRelays) {
-      return {};
-    }
-    const relays = await nostr.getRelays();
-    if (typeof relays !== "object" || relays === null) {
-      throw new Error(`Nostr getRelays failed: expected object, got ${JSON.stringify(relays)}`);
-    }
-    return relays;
-  }
-  get nip04() {
-    const nostr = globalThis.nostr;
-    if (nostr && !nostr.nip04) {
-      return void 0;
-    }
-    return {
-      encrypt: async (pubkey, plaintext) => {
-        const nostr2 = await this.awaitNostr();
-        if (!nostr2.nip04) {
-          throw new Error("NIP-04 encryption not supported by extension");
-        }
-        const encrypted = await nostr2.nip04.encrypt(pubkey, plaintext);
-        if (typeof encrypted !== "string") {
-          throw new Error(`NIP-04 encryption failed: expected string result, got ${JSON.stringify(encrypted)}`);
-        }
-        return encrypted;
-      },
-      decrypt: async (pubkey, ciphertext) => {
-        const nostr2 = await this.awaitNostr();
-        if (!nostr2.nip04) {
-          throw new Error("NIP-04 decryption not supported by extension");
-        }
-        const decrypted = await nostr2.nip04.decrypt(pubkey, ciphertext);
-        if (typeof decrypted !== "string") {
-          throw new Error(`NIP-04 decryption failed: expected string result, got ${JSON.stringify(decrypted)}`);
-        }
-        return decrypted;
-      }
-    };
-  }
-  get nip44() {
-    const nostr = globalThis.nostr;
-    if (nostr && !nostr.nip44) {
-      return void 0;
-    }
-    return {
-      encrypt: async (pubkey, plaintext) => {
-        const nostr2 = await this.awaitNostr();
-        if (!nostr2.nip44) {
-          throw new Error("NIP-44 encryption not supported by extension");
-        }
-        const encrypted = await nostr2.nip44.encrypt(pubkey, plaintext);
-        if (typeof encrypted !== "string") {
-          throw new Error(`NIP-44 encryption failed: expected string result, got ${JSON.stringify(encrypted)}`);
-        }
-        return encrypted;
-      },
-      decrypt: async (pubkey, ciphertext) => {
-        const nostr2 = await this.awaitNostr();
-        if (!nostr2.nip44) {
-          throw new Error("NIP-44 decryption not supported by extension");
-        }
-        const decrypted = await nostr2.nip44.decrypt(pubkey, ciphertext);
-        if (typeof decrypted !== "string") {
-          throw new Error(`NIP-44 decryption failed: expected string result, got ${JSON.stringify(decrypted)}`);
-        }
-        return decrypted;
-      }
-    };
-  }
-};
-
-// node_modules/lru-cache/dist/esm/index.js
-var perf = typeof performance === "object" && performance && typeof performance.now === "function" ? performance : Date;
-var warned = /* @__PURE__ */ new Set();
-var PROCESS = typeof process === "object" && !!process ? process : {};
-var emitWarning = (msg, type, code, fn) => {
-  typeof PROCESS.emitWarning === "function" ? PROCESS.emitWarning(msg, type, code, fn) : console.error(`[${code}] ${type}: ${msg}`);
-};
-var AC = globalThis.AbortController;
-var AS = globalThis.AbortSignal;
-if (typeof AC === "undefined") {
-  AS = class AbortSignal {
-    onabort;
-    _onabort = [];
-    reason;
-    aborted = false;
-    addEventListener(_, fn) {
-      this._onabort.push(fn);
-    }
-  };
-  AC = class AbortController {
-    constructor() {
-      warnACPolyfill();
-    }
-    signal = new AS();
-    abort(reason) {
-      if (this.signal.aborted)
-        return;
-      this.signal.reason = reason;
-      this.signal.aborted = true;
-      for (const fn of this.signal._onabort) {
-        fn(reason);
-      }
-      this.signal.onabort?.(reason);
-    }
-  };
-  let printACPolyfillWarning = PROCESS.env?.LRU_CACHE_IGNORE_AC_WARNING !== "1";
-  const warnACPolyfill = () => {
-    if (!printACPolyfillWarning)
-      return;
-    printACPolyfillWarning = false;
-    emitWarning("AbortController is not defined. If using lru-cache in node 14, load an AbortController polyfill from the `node-abort-controller` package. A minimal polyfill is provided for use by LRUCache.fetch(), but it should not be relied upon in other contexts (eg, passing it to other APIs that use AbortController/AbortSignal might have undesirable effects). You may disable this with LRU_CACHE_IGNORE_AC_WARNING=1 in the env.", "NO_ABORT_CONTROLLER", "ENOTSUP", warnACPolyfill);
-  };
-}
-var shouldWarn = (code) => !warned.has(code);
-var isPosInt = (n) => n && n === Math.floor(n) && n > 0 && isFinite(n);
-var getUintArray = (max) => !isPosInt(max) ? null : max <= Math.pow(2, 8) ? Uint8Array : max <= Math.pow(2, 16) ? Uint16Array : max <= Math.pow(2, 32) ? Uint32Array : max <= Number.MAX_SAFE_INTEGER ? ZeroArray : null;
-var ZeroArray = class extends Array {
-  constructor(size) {
-    super(size);
-    this.fill(0);
-  }
-};
-var Stack = class _Stack {
-  heap;
-  length;
-  // private constructor
-  static #constructing = false;
-  static create(max) {
-    const HeapCls = getUintArray(max);
-    if (!HeapCls)
-      return [];
-    _Stack.#constructing = true;
-    const s = new _Stack(max, HeapCls);
-    _Stack.#constructing = false;
-    return s;
-  }
-  constructor(max, HeapCls) {
-    if (!_Stack.#constructing) {
-      throw new TypeError("instantiate Stack using Stack.create(n)");
-    }
-    this.heap = new HeapCls(max);
-    this.length = 0;
-  }
-  push(n) {
-    this.heap[this.length++] = n;
-  }
-  pop() {
-    return this.heap[--this.length];
-  }
-};
-var LRUCache = class _LRUCache {
-  // options that cannot be changed without disaster
-  #max;
-  #maxSize;
-  #dispose;
-  #disposeAfter;
-  #fetchMethod;
-  #memoMethod;
-  /**
-   * {@link LRUCache.OptionsBase.ttl}
-   */
-  ttl;
-  /**
-   * {@link LRUCache.OptionsBase.ttlResolution}
-   */
-  ttlResolution;
-  /**
-   * {@link LRUCache.OptionsBase.ttlAutopurge}
-   */
-  ttlAutopurge;
-  /**
-   * {@link LRUCache.OptionsBase.updateAgeOnGet}
-   */
-  updateAgeOnGet;
-  /**
-   * {@link LRUCache.OptionsBase.updateAgeOnHas}
-   */
-  updateAgeOnHas;
-  /**
-   * {@link LRUCache.OptionsBase.allowStale}
-   */
-  allowStale;
-  /**
-   * {@link LRUCache.OptionsBase.noDisposeOnSet}
-   */
-  noDisposeOnSet;
-  /**
-   * {@link LRUCache.OptionsBase.noUpdateTTL}
-   */
-  noUpdateTTL;
-  /**
-   * {@link LRUCache.OptionsBase.maxEntrySize}
-   */
-  maxEntrySize;
-  /**
-   * {@link LRUCache.OptionsBase.sizeCalculation}
-   */
-  sizeCalculation;
-  /**
-   * {@link LRUCache.OptionsBase.noDeleteOnFetchRejection}
-   */
-  noDeleteOnFetchRejection;
-  /**
-   * {@link LRUCache.OptionsBase.noDeleteOnStaleGet}
-   */
-  noDeleteOnStaleGet;
-  /**
-   * {@link LRUCache.OptionsBase.allowStaleOnFetchAbort}
-   */
-  allowStaleOnFetchAbort;
-  /**
-   * {@link LRUCache.OptionsBase.allowStaleOnFetchRejection}
-   */
-  allowStaleOnFetchRejection;
-  /**
-   * {@link LRUCache.OptionsBase.ignoreFetchAbort}
-   */
-  ignoreFetchAbort;
-  // computed properties
-  #size;
-  #calculatedSize;
-  #keyMap;
-  #keyList;
-  #valList;
-  #next;
-  #prev;
-  #head;
-  #tail;
-  #free;
-  #disposed;
-  #sizes;
-  #starts;
-  #ttls;
-  #hasDispose;
-  #hasFetchMethod;
-  #hasDisposeAfter;
-  /**
-   * Do not call this method unless you need to inspect the
-   * inner workings of the cache.  If anything returned by this
-   * object is modified in any way, strange breakage may occur.
-   *
-   * These fields are private for a reason!
-   *
-   * @internal
-   */
-  static unsafeExposeInternals(c) {
-    return {
-      // properties
-      starts: c.#starts,
-      ttls: c.#ttls,
-      sizes: c.#sizes,
-      keyMap: c.#keyMap,
-      keyList: c.#keyList,
-      valList: c.#valList,
-      next: c.#next,
-      prev: c.#prev,
-      get head() {
-        return c.#head;
-      },
-      get tail() {
-        return c.#tail;
-      },
-      free: c.#free,
-      // methods
-      isBackgroundFetch: (p) => c.#isBackgroundFetch(p),
-      backgroundFetch: (k, index, options, context) => c.#backgroundFetch(k, index, options, context),
-      moveToTail: (index) => c.#moveToTail(index),
-      indexes: (options) => c.#indexes(options),
-      rindexes: (options) => c.#rindexes(options),
-      isStale: (index) => c.#isStale(index)
-    };
-  }
-  // Protected read-only members
-  /**
-   * {@link LRUCache.OptionsBase.max} (read-only)
-   */
-  get max() {
-    return this.#max;
-  }
-  /**
-   * {@link LRUCache.OptionsBase.maxSize} (read-only)
-   */
-  get maxSize() {
-    return this.#maxSize;
-  }
-  /**
-   * The total computed size of items in the cache (read-only)
-   */
-  get calculatedSize() {
-    return this.#calculatedSize;
-  }
-  /**
-   * The number of items stored in the cache (read-only)
-   */
-  get size() {
-    return this.#size;
-  }
-  /**
-   * {@link LRUCache.OptionsBase.fetchMethod} (read-only)
-   */
-  get fetchMethod() {
-    return this.#fetchMethod;
-  }
-  get memoMethod() {
-    return this.#memoMethod;
-  }
-  /**
-   * {@link LRUCache.OptionsBase.dispose} (read-only)
-   */
-  get dispose() {
-    return this.#dispose;
-  }
-  /**
-   * {@link LRUCache.OptionsBase.disposeAfter} (read-only)
-   */
-  get disposeAfter() {
-    return this.#disposeAfter;
-  }
-  constructor(options) {
-    const { max = 0, ttl, ttlResolution = 1, ttlAutopurge, updateAgeOnGet, updateAgeOnHas, allowStale, dispose, disposeAfter, noDisposeOnSet, noUpdateTTL, maxSize = 0, maxEntrySize = 0, sizeCalculation, fetchMethod, memoMethod, noDeleteOnFetchRejection, noDeleteOnStaleGet, allowStaleOnFetchRejection, allowStaleOnFetchAbort, ignoreFetchAbort } = options;
-    if (max !== 0 && !isPosInt(max)) {
-      throw new TypeError("max option must be a nonnegative integer");
-    }
-    const UintArray = max ? getUintArray(max) : Array;
-    if (!UintArray) {
-      throw new Error("invalid max value: " + max);
-    }
-    this.#max = max;
-    this.#maxSize = maxSize;
-    this.maxEntrySize = maxEntrySize || this.#maxSize;
-    this.sizeCalculation = sizeCalculation;
-    if (this.sizeCalculation) {
-      if (!this.#maxSize && !this.maxEntrySize) {
-        throw new TypeError("cannot set sizeCalculation without setting maxSize or maxEntrySize");
-      }
-      if (typeof this.sizeCalculation !== "function") {
-        throw new TypeError("sizeCalculation set to non-function");
-      }
-    }
-    if (memoMethod !== void 0 && typeof memoMethod !== "function") {
-      throw new TypeError("memoMethod must be a function if defined");
-    }
-    this.#memoMethod = memoMethod;
-    if (fetchMethod !== void 0 && typeof fetchMethod !== "function") {
-      throw new TypeError("fetchMethod must be a function if specified");
-    }
-    this.#fetchMethod = fetchMethod;
-    this.#hasFetchMethod = !!fetchMethod;
-    this.#keyMap = /* @__PURE__ */ new Map();
-    this.#keyList = new Array(max).fill(void 0);
-    this.#valList = new Array(max).fill(void 0);
-    this.#next = new UintArray(max);
-    this.#prev = new UintArray(max);
-    this.#head = 0;
-    this.#tail = 0;
-    this.#free = Stack.create(max);
-    this.#size = 0;
-    this.#calculatedSize = 0;
-    if (typeof dispose === "function") {
-      this.#dispose = dispose;
-    }
-    if (typeof disposeAfter === "function") {
-      this.#disposeAfter = disposeAfter;
-      this.#disposed = [];
-    } else {
-      this.#disposeAfter = void 0;
-      this.#disposed = void 0;
-    }
-    this.#hasDispose = !!this.#dispose;
-    this.#hasDisposeAfter = !!this.#disposeAfter;
-    this.noDisposeOnSet = !!noDisposeOnSet;
-    this.noUpdateTTL = !!noUpdateTTL;
-    this.noDeleteOnFetchRejection = !!noDeleteOnFetchRejection;
-    this.allowStaleOnFetchRejection = !!allowStaleOnFetchRejection;
-    this.allowStaleOnFetchAbort = !!allowStaleOnFetchAbort;
-    this.ignoreFetchAbort = !!ignoreFetchAbort;
-    if (this.maxEntrySize !== 0) {
-      if (this.#maxSize !== 0) {
-        if (!isPosInt(this.#maxSize)) {
-          throw new TypeError("maxSize must be a positive integer if specified");
-        }
-      }
-      if (!isPosInt(this.maxEntrySize)) {
-        throw new TypeError("maxEntrySize must be a positive integer if specified");
-      }
-      this.#initializeSizeTracking();
-    }
-    this.allowStale = !!allowStale;
-    this.noDeleteOnStaleGet = !!noDeleteOnStaleGet;
-    this.updateAgeOnGet = !!updateAgeOnGet;
-    this.updateAgeOnHas = !!updateAgeOnHas;
-    this.ttlResolution = isPosInt(ttlResolution) || ttlResolution === 0 ? ttlResolution : 1;
-    this.ttlAutopurge = !!ttlAutopurge;
-    this.ttl = ttl || 0;
-    if (this.ttl) {
-      if (!isPosInt(this.ttl)) {
-        throw new TypeError("ttl must be a positive integer if specified");
-      }
-      this.#initializeTTLTracking();
-    }
-    if (this.#max === 0 && this.ttl === 0 && this.#maxSize === 0) {
-      throw new TypeError("At least one of max, maxSize, or ttl is required");
-    }
-    if (!this.ttlAutopurge && !this.#max && !this.#maxSize) {
-      const code = "LRU_CACHE_UNBOUNDED";
-      if (shouldWarn(code)) {
-        warned.add(code);
-        const msg = "TTL caching without ttlAutopurge, max, or maxSize can result in unbounded memory consumption.";
-        emitWarning(msg, "UnboundedCacheWarning", code, _LRUCache);
-      }
-    }
-  }
-  /**
-   * Return the number of ms left in the item's TTL. If item is not in cache,
-   * returns `0`. Returns `Infinity` if item is in cache without a defined TTL.
-   */
-  getRemainingTTL(key) {
-    return this.#keyMap.has(key) ? Infinity : 0;
-  }
-  #initializeTTLTracking() {
-    const ttls = new ZeroArray(this.#max);
-    const starts = new ZeroArray(this.#max);
-    this.#ttls = ttls;
-    this.#starts = starts;
-    this.#setItemTTL = (index, ttl, start = perf.now()) => {
-      starts[index] = ttl !== 0 ? start : 0;
-      ttls[index] = ttl;
-      if (ttl !== 0 && this.ttlAutopurge) {
-        const t = setTimeout(() => {
-          if (this.#isStale(index)) {
-            this.#delete(this.#keyList[index], "expire");
-          }
-        }, ttl + 1);
-        if (t.unref) {
-          t.unref();
-        }
-      }
-    };
-    this.#updateItemAge = (index) => {
-      starts[index] = ttls[index] !== 0 ? perf.now() : 0;
-    };
-    this.#statusTTL = (status, index) => {
-      if (ttls[index]) {
-        const ttl = ttls[index];
-        const start = starts[index];
-        if (!ttl || !start)
-          return;
-        status.ttl = ttl;
-        status.start = start;
-        status.now = cachedNow || getNow();
-        const age = status.now - start;
-        status.remainingTTL = ttl - age;
-      }
-    };
-    let cachedNow = 0;
-    const getNow = () => {
-      const n = perf.now();
-      if (this.ttlResolution > 0) {
-        cachedNow = n;
-        const t = setTimeout(() => cachedNow = 0, this.ttlResolution);
-        if (t.unref) {
-          t.unref();
-        }
-      }
-      return n;
-    };
-    this.getRemainingTTL = (key) => {
-      const index = this.#keyMap.get(key);
-      if (index === void 0) {
-        return 0;
-      }
-      const ttl = ttls[index];
-      const start = starts[index];
-      if (!ttl || !start) {
-        return Infinity;
-      }
-      const age = (cachedNow || getNow()) - start;
-      return ttl - age;
-    };
-    this.#isStale = (index) => {
-      const s = starts[index];
-      const t = ttls[index];
-      return !!t && !!s && (cachedNow || getNow()) - s > t;
-    };
-  }
-  // conditionally set private methods related to TTL
-  #updateItemAge = () => {
-  };
-  #statusTTL = () => {
-  };
-  #setItemTTL = () => {
-  };
-  /* c8 ignore stop */
-  #isStale = () => false;
-  #initializeSizeTracking() {
-    const sizes = new ZeroArray(this.#max);
-    this.#calculatedSize = 0;
-    this.#sizes = sizes;
-    this.#removeItemSize = (index) => {
-      this.#calculatedSize -= sizes[index];
-      sizes[index] = 0;
-    };
-    this.#requireSize = (k, v, size, sizeCalculation) => {
-      if (this.#isBackgroundFetch(v)) {
-        return 0;
-      }
-      if (!isPosInt(size)) {
-        if (sizeCalculation) {
-          if (typeof sizeCalculation !== "function") {
-            throw new TypeError("sizeCalculation must be a function");
-          }
-          size = sizeCalculation(v, k);
-          if (!isPosInt(size)) {
-            throw new TypeError("sizeCalculation return invalid (expect positive integer)");
-          }
-        } else {
-          throw new TypeError("invalid size value (must be positive integer). When maxSize or maxEntrySize is used, sizeCalculation or size must be set.");
-        }
-      }
-      return size;
-    };
-    this.#addItemSize = (index, size, status) => {
-      sizes[index] = size;
-      if (this.#maxSize) {
-        const maxSize = this.#maxSize - sizes[index];
-        while (this.#calculatedSize > maxSize) {
-          this.#evict(true);
-        }
-      }
-      this.#calculatedSize += sizes[index];
-      if (status) {
-        status.entrySize = size;
-        status.totalCalculatedSize = this.#calculatedSize;
-      }
-    };
-  }
-  #removeItemSize = (_i) => {
-  };
-  #addItemSize = (_i, _s, _st) => {
-  };
-  #requireSize = (_k, _v, size, sizeCalculation) => {
-    if (size || sizeCalculation) {
-      throw new TypeError("cannot set size without setting maxSize or maxEntrySize on cache");
-    }
-    return 0;
-  };
-  *#indexes({ allowStale = this.allowStale } = {}) {
-    if (this.#size) {
-      for (let i2 = this.#tail; true; ) {
-        if (!this.#isValidIndex(i2)) {
-          break;
-        }
-        if (allowStale || !this.#isStale(i2)) {
-          yield i2;
-        }
-        if (i2 === this.#head) {
-          break;
-        } else {
-          i2 = this.#prev[i2];
-        }
-      }
-    }
-  }
-  *#rindexes({ allowStale = this.allowStale } = {}) {
-    if (this.#size) {
-      for (let i2 = this.#head; true; ) {
-        if (!this.#isValidIndex(i2)) {
-          break;
-        }
-        if (allowStale || !this.#isStale(i2)) {
-          yield i2;
-        }
-        if (i2 === this.#tail) {
-          break;
-        } else {
-          i2 = this.#next[i2];
-        }
-      }
-    }
-  }
-  #isValidIndex(index) {
-    return index !== void 0 && this.#keyMap.get(this.#keyList[index]) === index;
-  }
-  /**
-   * Return a generator yielding `[key, value]` pairs,
-   * in order from most recently used to least recently used.
-   */
-  *entries() {
-    for (const i2 of this.#indexes()) {
-      if (this.#valList[i2] !== void 0 && this.#keyList[i2] !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
-        yield [this.#keyList[i2], this.#valList[i2]];
-      }
-    }
-  }
-  /**
-   * Inverse order version of {@link LRUCache.entries}
-   *
-   * Return a generator yielding `[key, value]` pairs,
-   * in order from least recently used to most recently used.
-   */
-  *rentries() {
-    for (const i2 of this.#rindexes()) {
-      if (this.#valList[i2] !== void 0 && this.#keyList[i2] !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
-        yield [this.#keyList[i2], this.#valList[i2]];
-      }
-    }
-  }
-  /**
-   * Return a generator yielding the keys in the cache,
-   * in order from most recently used to least recently used.
-   */
-  *keys() {
-    for (const i2 of this.#indexes()) {
-      const k = this.#keyList[i2];
-      if (k !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
-        yield k;
-      }
-    }
-  }
-  /**
-   * Inverse order version of {@link LRUCache.keys}
-   *
-   * Return a generator yielding the keys in the cache,
-   * in order from least recently used to most recently used.
-   */
-  *rkeys() {
-    for (const i2 of this.#rindexes()) {
-      const k = this.#keyList[i2];
-      if (k !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
-        yield k;
-      }
-    }
-  }
-  /**
-   * Return a generator yielding the values in the cache,
-   * in order from most recently used to least recently used.
-   */
-  *values() {
-    for (const i2 of this.#indexes()) {
-      const v = this.#valList[i2];
-      if (v !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
-        yield this.#valList[i2];
-      }
-    }
-  }
-  /**
-   * Inverse order version of {@link LRUCache.values}
-   *
-   * Return a generator yielding the values in the cache,
-   * in order from least recently used to most recently used.
-   */
-  *rvalues() {
-    for (const i2 of this.#rindexes()) {
-      const v = this.#valList[i2];
-      if (v !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
-        yield this.#valList[i2];
-      }
-    }
-  }
-  /**
-   * Iterating over the cache itself yields the same results as
-   * {@link LRUCache.entries}
-   */
-  [Symbol.iterator]() {
-    return this.entries();
-  }
-  /**
-   * A String value that is used in the creation of the default string
-   * description of an object. Called by the built-in method
-   * `Object.prototype.toString`.
-   */
-  [Symbol.toStringTag] = "LRUCache";
-  /**
-   * Find a value for which the supplied fn method returns a truthy value,
-   * similar to `Array.find()`. fn is called as `fn(value, key, cache)`.
-   */
-  find(fn, getOptions = {}) {
-    for (const i2 of this.#indexes()) {
-      const v = this.#valList[i2];
-      const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
-      if (value === void 0)
-        continue;
-      if (fn(value, this.#keyList[i2], this)) {
-        return this.get(this.#keyList[i2], getOptions);
-      }
-    }
-  }
-  /**
-   * Call the supplied function on each item in the cache, in order from most
-   * recently used to least recently used.
-   *
-   * `fn` is called as `fn(value, key, cache)`.
-   *
-   * If `thisp` is provided, function will be called in the `this`-context of
-   * the provided object, or the cache if no `thisp` object is provided.
-   *
-   * Does not update age or recenty of use, or iterate over stale values.
-   */
-  forEach(fn, thisp = this) {
-    for (const i2 of this.#indexes()) {
-      const v = this.#valList[i2];
-      const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
-      if (value === void 0)
-        continue;
-      fn.call(thisp, value, this.#keyList[i2], this);
-    }
-  }
-  /**
-   * The same as {@link LRUCache.forEach} but items are iterated over in
-   * reverse order.  (ie, less recently used items are iterated over first.)
-   */
-  rforEach(fn, thisp = this) {
-    for (const i2 of this.#rindexes()) {
-      const v = this.#valList[i2];
-      const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
-      if (value === void 0)
-        continue;
-      fn.call(thisp, value, this.#keyList[i2], this);
-    }
-  }
-  /**
-   * Delete any stale entries. Returns true if anything was removed,
-   * false otherwise.
-   */
-  purgeStale() {
-    let deleted = false;
-    for (const i2 of this.#rindexes({ allowStale: true })) {
-      if (this.#isStale(i2)) {
-        this.#delete(this.#keyList[i2], "expire");
-        deleted = true;
-      }
-    }
-    return deleted;
-  }
-  /**
-   * Get the extended info about a given entry, to get its value, size, and
-   * TTL info simultaneously. Returns `undefined` if the key is not present.
-   *
-   * Unlike {@link LRUCache#dump}, which is designed to be portable and survive
-   * serialization, the `start` value is always the current timestamp, and the
-   * `ttl` is a calculated remaining time to live (negative if expired).
-   *
-   * Always returns stale values, if their info is found in the cache, so be
-   * sure to check for expirations (ie, a negative {@link LRUCache.Entry#ttl})
-   * if relevant.
-   */
-  info(key) {
-    const i2 = this.#keyMap.get(key);
-    if (i2 === void 0)
-      return void 0;
-    const v = this.#valList[i2];
-    const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
-    if (value === void 0)
-      return void 0;
-    const entry = { value };
-    if (this.#ttls && this.#starts) {
-      const ttl = this.#ttls[i2];
-      const start = this.#starts[i2];
-      if (ttl && start) {
-        const remain = ttl - (perf.now() - start);
-        entry.ttl = remain;
-        entry.start = Date.now();
-      }
-    }
-    if (this.#sizes) {
-      entry.size = this.#sizes[i2];
-    }
-    return entry;
-  }
-  /**
-   * Return an array of [key, {@link LRUCache.Entry}] tuples which can be
-   * passed to {@link LRLUCache#load}.
-   *
-   * The `start` fields are calculated relative to a portable `Date.now()`
-   * timestamp, even if `performance.now()` is available.
-   *
-   * Stale entries are always included in the `dump`, even if
-   * {@link LRUCache.OptionsBase.allowStale} is false.
-   *
-   * Note: this returns an actual array, not a generator, so it can be more
-   * easily passed around.
-   */
-  dump() {
-    const arr = [];
-    for (const i2 of this.#indexes({ allowStale: true })) {
-      const key = this.#keyList[i2];
-      const v = this.#valList[i2];
-      const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
-      if (value === void 0 || key === void 0)
-        continue;
-      const entry = { value };
-      if (this.#ttls && this.#starts) {
-        entry.ttl = this.#ttls[i2];
-        const age = perf.now() - this.#starts[i2];
-        entry.start = Math.floor(Date.now() - age);
-      }
-      if (this.#sizes) {
-        entry.size = this.#sizes[i2];
-      }
-      arr.unshift([key, entry]);
-    }
-    return arr;
-  }
-  /**
-   * Reset the cache and load in the items in entries in the order listed.
-   *
-   * The shape of the resulting cache may be different if the same options are
-   * not used in both caches.
-   *
-   * The `start` fields are assumed to be calculated relative to a portable
-   * `Date.now()` timestamp, even if `performance.now()` is available.
-   */
-  load(arr) {
-    this.clear();
-    for (const [key, entry] of arr) {
-      if (entry.start) {
-        const age = Date.now() - entry.start;
-        entry.start = perf.now() - age;
-      }
-      this.set(key, entry.value, entry);
-    }
-  }
-  /**
-   * Add a value to the cache.
-   *
-   * Note: if `undefined` is specified as a value, this is an alias for
-   * {@link LRUCache#delete}
-   *
-   * Fields on the {@link LRUCache.SetOptions} options param will override
-   * their corresponding values in the constructor options for the scope
-   * of this single `set()` operation.
-   *
-   * If `start` is provided, then that will set the effective start
-   * time for the TTL calculation. Note that this must be a previous
-   * value of `performance.now()` if supported, or a previous value of
-   * `Date.now()` if not.
-   *
-   * Options object may also include `size`, which will prevent
-   * calling the `sizeCalculation` function and just use the specified
-   * number if it is a positive integer, and `noDisposeOnSet` which
-   * will prevent calling a `dispose` function in the case of
-   * overwrites.
-   *
-   * If the `size` (or return value of `sizeCalculation`) for a given
-   * entry is greater than `maxEntrySize`, then the item will not be
-   * added to the cache.
-   *
-   * Will update the recency of the entry.
-   *
-   * If the value is `undefined`, then this is an alias for
-   * `cache.delete(key)`. `undefined` is never stored in the cache.
-   */
-  set(k, v, setOptions = {}) {
-    if (v === void 0) {
-      this.delete(k);
-      return this;
-    }
-    const { ttl = this.ttl, start, noDisposeOnSet = this.noDisposeOnSet, sizeCalculation = this.sizeCalculation, status } = setOptions;
-    let { noUpdateTTL = this.noUpdateTTL } = setOptions;
-    const size = this.#requireSize(k, v, setOptions.size || 0, sizeCalculation);
-    if (this.maxEntrySize && size > this.maxEntrySize) {
-      if (status) {
-        status.set = "miss";
-        status.maxEntrySizeExceeded = true;
-      }
-      this.#delete(k, "set");
-      return this;
-    }
-    let index = this.#size === 0 ? void 0 : this.#keyMap.get(k);
-    if (index === void 0) {
-      index = this.#size === 0 ? this.#tail : this.#free.length !== 0 ? this.#free.pop() : this.#size === this.#max ? this.#evict(false) : this.#size;
-      this.#keyList[index] = k;
-      this.#valList[index] = v;
-      this.#keyMap.set(k, index);
-      this.#next[this.#tail] = index;
-      this.#prev[index] = this.#tail;
-      this.#tail = index;
-      this.#size++;
-      this.#addItemSize(index, size, status);
-      if (status)
-        status.set = "add";
-      noUpdateTTL = false;
-    } else {
-      this.#moveToTail(index);
-      const oldVal = this.#valList[index];
-      if (v !== oldVal) {
-        if (this.#hasFetchMethod && this.#isBackgroundFetch(oldVal)) {
-          oldVal.__abortController.abort(new Error("replaced"));
-          const { __staleWhileFetching: s } = oldVal;
-          if (s !== void 0 && !noDisposeOnSet) {
-            if (this.#hasDispose) {
-              this.#dispose?.(s, k, "set");
-            }
-            if (this.#hasDisposeAfter) {
-              this.#disposed?.push([s, k, "set"]);
-            }
-          }
-        } else if (!noDisposeOnSet) {
-          if (this.#hasDispose) {
-            this.#dispose?.(oldVal, k, "set");
-          }
-          if (this.#hasDisposeAfter) {
-            this.#disposed?.push([oldVal, k, "set"]);
-          }
-        }
-        this.#removeItemSize(index);
-        this.#addItemSize(index, size, status);
-        this.#valList[index] = v;
-        if (status) {
-          status.set = "replace";
-          const oldValue = oldVal && this.#isBackgroundFetch(oldVal) ? oldVal.__staleWhileFetching : oldVal;
-          if (oldValue !== void 0)
-            status.oldValue = oldValue;
-        }
-      } else if (status) {
-        status.set = "update";
-      }
-    }
-    if (ttl !== 0 && !this.#ttls) {
-      this.#initializeTTLTracking();
-    }
-    if (this.#ttls) {
-      if (!noUpdateTTL) {
-        this.#setItemTTL(index, ttl, start);
-      }
-      if (status)
-        this.#statusTTL(status, index);
-    }
-    if (!noDisposeOnSet && this.#hasDisposeAfter && this.#disposed) {
-      const dt = this.#disposed;
-      let task;
-      while (task = dt?.shift()) {
-        this.#disposeAfter?.(...task);
-      }
-    }
-    return this;
-  }
-  /**
-   * Evict the least recently used item, returning its value or
-   * `undefined` if cache is empty.
-   */
-  pop() {
-    try {
-      while (this.#size) {
-        const val = this.#valList[this.#head];
-        this.#evict(true);
-        if (this.#isBackgroundFetch(val)) {
-          if (val.__staleWhileFetching) {
-            return val.__staleWhileFetching;
-          }
-        } else if (val !== void 0) {
-          return val;
-        }
-      }
-    } finally {
-      if (this.#hasDisposeAfter && this.#disposed) {
-        const dt = this.#disposed;
-        let task;
-        while (task = dt?.shift()) {
-          this.#disposeAfter?.(...task);
-        }
-      }
-    }
-  }
-  #evict(free) {
-    const head = this.#head;
-    const k = this.#keyList[head];
-    const v = this.#valList[head];
-    if (this.#hasFetchMethod && this.#isBackgroundFetch(v)) {
-      v.__abortController.abort(new Error("evicted"));
-    } else if (this.#hasDispose || this.#hasDisposeAfter) {
-      if (this.#hasDispose) {
-        this.#dispose?.(v, k, "evict");
-      }
-      if (this.#hasDisposeAfter) {
-        this.#disposed?.push([v, k, "evict"]);
-      }
-    }
-    this.#removeItemSize(head);
-    if (free) {
-      this.#keyList[head] = void 0;
-      this.#valList[head] = void 0;
-      this.#free.push(head);
-    }
-    if (this.#size === 1) {
-      this.#head = this.#tail = 0;
-      this.#free.length = 0;
-    } else {
-      this.#head = this.#next[head];
-    }
-    this.#keyMap.delete(k);
-    this.#size--;
-    return head;
-  }
-  /**
-   * Check if a key is in the cache, without updating the recency of use.
-   * Will return false if the item is stale, even though it is technically
-   * in the cache.
-   *
-   * Check if a key is in the cache, without updating the recency of
-   * use. Age is updated if {@link LRUCache.OptionsBase.updateAgeOnHas} is set
-   * to `true` in either the options or the constructor.
-   *
-   * Will return `false` if the item is stale, even though it is technically in
-   * the cache. The difference can be determined (if it matters) by using a
-   * `status` argument, and inspecting the `has` field.
-   *
-   * Will not update item age unless
-   * {@link LRUCache.OptionsBase.updateAgeOnHas} is set.
-   */
-  has(k, hasOptions = {}) {
-    const { updateAgeOnHas = this.updateAgeOnHas, status } = hasOptions;
-    const index = this.#keyMap.get(k);
-    if (index !== void 0) {
-      const v = this.#valList[index];
-      if (this.#isBackgroundFetch(v) && v.__staleWhileFetching === void 0) {
-        return false;
-      }
-      if (!this.#isStale(index)) {
-        if (updateAgeOnHas) {
-          this.#updateItemAge(index);
-        }
-        if (status) {
-          status.has = "hit";
-          this.#statusTTL(status, index);
-        }
-        return true;
-      } else if (status) {
-        status.has = "stale";
-        this.#statusTTL(status, index);
-      }
-    } else if (status) {
-      status.has = "miss";
-    }
-    return false;
-  }
-  /**
-   * Like {@link LRUCache#get} but doesn't update recency or delete stale
-   * items.
-   *
-   * Returns `undefined` if the item is stale, unless
-   * {@link LRUCache.OptionsBase.allowStale} is set.
-   */
-  peek(k, peekOptions = {}) {
-    const { allowStale = this.allowStale } = peekOptions;
-    const index = this.#keyMap.get(k);
-    if (index === void 0 || !allowStale && this.#isStale(index)) {
-      return;
-    }
-    const v = this.#valList[index];
-    return this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
-  }
-  #backgroundFetch(k, index, options, context) {
-    const v = index === void 0 ? void 0 : this.#valList[index];
-    if (this.#isBackgroundFetch(v)) {
-      return v;
-    }
-    const ac = new AC();
-    const { signal } = options;
-    signal?.addEventListener("abort", () => ac.abort(signal.reason), {
-      signal: ac.signal
-    });
-    const fetchOpts = {
-      signal: ac.signal,
-      options,
-      context
-    };
-    const cb = (v3, updateCache = false) => {
-      const { aborted: aborted2 } = ac.signal;
-      const ignoreAbort = options.ignoreFetchAbort && v3 !== void 0;
-      if (options.status) {
-        if (aborted2 && !updateCache) {
-          options.status.fetchAborted = true;
-          options.status.fetchError = ac.signal.reason;
-          if (ignoreAbort)
-            options.status.fetchAbortIgnored = true;
-        } else {
-          options.status.fetchResolved = true;
-        }
-      }
-      if (aborted2 && !ignoreAbort && !updateCache) {
-        return fetchFail(ac.signal.reason);
-      }
-      const bf2 = p;
-      if (this.#valList[index] === p) {
-        if (v3 === void 0) {
-          if (bf2.__staleWhileFetching) {
-            this.#valList[index] = bf2.__staleWhileFetching;
-          } else {
-            this.#delete(k, "fetch");
-          }
-        } else {
-          if (options.status)
-            options.status.fetchUpdated = true;
-          this.set(k, v3, fetchOpts.options);
-        }
-      }
-      return v3;
-    };
-    const eb = (er) => {
-      if (options.status) {
-        options.status.fetchRejected = true;
-        options.status.fetchError = er;
-      }
-      return fetchFail(er);
-    };
-    const fetchFail = (er) => {
-      const { aborted: aborted2 } = ac.signal;
-      const allowStaleAborted = aborted2 && options.allowStaleOnFetchAbort;
-      const allowStale = allowStaleAborted || options.allowStaleOnFetchRejection;
-      const noDelete = allowStale || options.noDeleteOnFetchRejection;
-      const bf2 = p;
-      if (this.#valList[index] === p) {
-        const del = !noDelete || bf2.__staleWhileFetching === void 0;
-        if (del) {
-          this.#delete(k, "fetch");
-        } else if (!allowStaleAborted) {
-          this.#valList[index] = bf2.__staleWhileFetching;
-        }
-      }
-      if (allowStale) {
-        if (options.status && bf2.__staleWhileFetching !== void 0) {
-          options.status.returnedStale = true;
-        }
-        return bf2.__staleWhileFetching;
-      } else if (bf2.__returned === bf2) {
-        throw er;
-      }
-    };
-    const pcall = (res, rej) => {
-      const fmp = this.#fetchMethod?.(k, v, fetchOpts);
-      if (fmp && fmp instanceof Promise) {
-        fmp.then((v3) => res(v3 === void 0 ? void 0 : v3), rej);
-      }
-      ac.signal.addEventListener("abort", () => {
-        if (!options.ignoreFetchAbort || options.allowStaleOnFetchAbort) {
-          res(void 0);
-          if (options.allowStaleOnFetchAbort) {
-            res = (v3) => cb(v3, true);
-          }
-        }
-      });
-    };
-    if (options.status)
-      options.status.fetchDispatched = true;
-    const p = new Promise(pcall).then(cb, eb);
-    const bf = Object.assign(p, {
-      __abortController: ac,
-      __staleWhileFetching: v,
-      __returned: void 0
-    });
-    if (index === void 0) {
-      this.set(k, bf, { ...fetchOpts.options, status: void 0 });
-      index = this.#keyMap.get(k);
-    } else {
-      this.#valList[index] = bf;
-    }
-    return bf;
-  }
-  #isBackgroundFetch(p) {
-    if (!this.#hasFetchMethod)
-      return false;
-    const b = p;
-    return !!b && b instanceof Promise && b.hasOwnProperty("__staleWhileFetching") && b.__abortController instanceof AC;
-  }
-  async fetch(k, fetchOptions = {}) {
-    const {
-      // get options
-      allowStale = this.allowStale,
-      updateAgeOnGet = this.updateAgeOnGet,
-      noDeleteOnStaleGet = this.noDeleteOnStaleGet,
-      // set options
-      ttl = this.ttl,
-      noDisposeOnSet = this.noDisposeOnSet,
-      size = 0,
-      sizeCalculation = this.sizeCalculation,
-      noUpdateTTL = this.noUpdateTTL,
-      // fetch exclusive options
-      noDeleteOnFetchRejection = this.noDeleteOnFetchRejection,
-      allowStaleOnFetchRejection = this.allowStaleOnFetchRejection,
-      ignoreFetchAbort = this.ignoreFetchAbort,
-      allowStaleOnFetchAbort = this.allowStaleOnFetchAbort,
-      context,
-      forceRefresh = false,
-      status,
-      signal
-    } = fetchOptions;
-    if (!this.#hasFetchMethod) {
-      if (status)
-        status.fetch = "get";
-      return this.get(k, {
-        allowStale,
-        updateAgeOnGet,
-        noDeleteOnStaleGet,
-        status
-      });
-    }
-    const options = {
-      allowStale,
-      updateAgeOnGet,
-      noDeleteOnStaleGet,
-      ttl,
-      noDisposeOnSet,
-      size,
-      sizeCalculation,
-      noUpdateTTL,
-      noDeleteOnFetchRejection,
-      allowStaleOnFetchRejection,
-      allowStaleOnFetchAbort,
-      ignoreFetchAbort,
-      status,
-      signal
-    };
-    let index = this.#keyMap.get(k);
-    if (index === void 0) {
-      if (status)
-        status.fetch = "miss";
-      const p = this.#backgroundFetch(k, index, options, context);
-      return p.__returned = p;
-    } else {
-      const v = this.#valList[index];
-      if (this.#isBackgroundFetch(v)) {
-        const stale = allowStale && v.__staleWhileFetching !== void 0;
-        if (status) {
-          status.fetch = "inflight";
-          if (stale)
-            status.returnedStale = true;
-        }
-        return stale ? v.__staleWhileFetching : v.__returned = v;
-      }
-      const isStale = this.#isStale(index);
-      if (!forceRefresh && !isStale) {
-        if (status)
-          status.fetch = "hit";
-        this.#moveToTail(index);
-        if (updateAgeOnGet) {
-          this.#updateItemAge(index);
-        }
-        if (status)
-          this.#statusTTL(status, index);
-        return v;
-      }
-      const p = this.#backgroundFetch(k, index, options, context);
-      const hasStale = p.__staleWhileFetching !== void 0;
-      const staleVal = hasStale && allowStale;
-      if (status) {
-        status.fetch = isStale ? "stale" : "refresh";
-        if (staleVal && isStale)
-          status.returnedStale = true;
-      }
-      return staleVal ? p.__staleWhileFetching : p.__returned = p;
-    }
-  }
-  async forceFetch(k, fetchOptions = {}) {
-    const v = await this.fetch(k, fetchOptions);
-    if (v === void 0)
-      throw new Error("fetch() returned undefined");
-    return v;
-  }
-  memo(k, memoOptions = {}) {
-    const memoMethod = this.#memoMethod;
-    if (!memoMethod) {
-      throw new Error("no memoMethod provided to constructor");
-    }
-    const { context, forceRefresh, ...options } = memoOptions;
-    const v = this.get(k, options);
-    if (!forceRefresh && v !== void 0)
-      return v;
-    const vv = memoMethod(k, v, {
-      options,
-      context
-    });
-    this.set(k, vv, options);
-    return vv;
-  }
-  /**
-   * Return a value from the cache. Will update the recency of the cache
-   * entry found.
-   *
-   * If the key is not found, get() will return `undefined`.
-   */
-  get(k, getOptions = {}) {
-    const { allowStale = this.allowStale, updateAgeOnGet = this.updateAgeOnGet, noDeleteOnStaleGet = this.noDeleteOnStaleGet, status } = getOptions;
-    const index = this.#keyMap.get(k);
-    if (index !== void 0) {
-      const value = this.#valList[index];
-      const fetching = this.#isBackgroundFetch(value);
-      if (status)
-        this.#statusTTL(status, index);
-      if (this.#isStale(index)) {
-        if (status)
-          status.get = "stale";
-        if (!fetching) {
-          if (!noDeleteOnStaleGet) {
-            this.#delete(k, "expire");
-          }
-          if (status && allowStale)
-            status.returnedStale = true;
-          return allowStale ? value : void 0;
-        } else {
-          if (status && allowStale && value.__staleWhileFetching !== void 0) {
-            status.returnedStale = true;
-          }
-          return allowStale ? value.__staleWhileFetching : void 0;
-        }
-      } else {
-        if (status)
-          status.get = "hit";
-        if (fetching) {
-          return value.__staleWhileFetching;
-        }
-        this.#moveToTail(index);
-        if (updateAgeOnGet) {
-          this.#updateItemAge(index);
-        }
-        return value;
-      }
-    } else if (status) {
-      status.get = "miss";
-    }
-  }
-  #connect(p, n) {
-    this.#prev[n] = p;
-    this.#next[p] = n;
-  }
-  #moveToTail(index) {
-    if (index !== this.#tail) {
-      if (index === this.#head) {
-        this.#head = this.#next[index];
-      } else {
-        this.#connect(this.#prev[index], this.#next[index]);
-      }
-      this.#connect(this.#tail, index);
-      this.#tail = index;
-    }
-  }
-  /**
-   * Deletes a key out of the cache.
-   *
-   * Returns true if the key was deleted, false otherwise.
-   */
-  delete(k) {
-    return this.#delete(k, "delete");
-  }
-  #delete(k, reason) {
-    let deleted = false;
-    if (this.#size !== 0) {
-      const index = this.#keyMap.get(k);
-      if (index !== void 0) {
-        deleted = true;
-        if (this.#size === 1) {
-          this.#clear(reason);
-        } else {
-          this.#removeItemSize(index);
-          const v = this.#valList[index];
-          if (this.#isBackgroundFetch(v)) {
-            v.__abortController.abort(new Error("deleted"));
-          } else if (this.#hasDispose || this.#hasDisposeAfter) {
-            if (this.#hasDispose) {
-              this.#dispose?.(v, k, reason);
-            }
-            if (this.#hasDisposeAfter) {
-              this.#disposed?.push([v, k, reason]);
-            }
-          }
-          this.#keyMap.delete(k);
-          this.#keyList[index] = void 0;
-          this.#valList[index] = void 0;
-          if (index === this.#tail) {
-            this.#tail = this.#prev[index];
-          } else if (index === this.#head) {
-            this.#head = this.#next[index];
-          } else {
-            const pi = this.#prev[index];
-            this.#next[pi] = this.#next[index];
-            const ni = this.#next[index];
-            this.#prev[ni] = this.#prev[index];
-          }
-          this.#size--;
-          this.#free.push(index);
-        }
-      }
-    }
-    if (this.#hasDisposeAfter && this.#disposed?.length) {
-      const dt = this.#disposed;
-      let task;
-      while (task = dt?.shift()) {
-        this.#disposeAfter?.(...task);
-      }
-    }
-    return deleted;
-  }
-  /**
-   * Clear the cache entirely, throwing away all values.
-   */
-  clear() {
-    return this.#clear("delete");
-  }
-  #clear(reason) {
-    for (const index of this.#rindexes({ allowStale: true })) {
-      const v = this.#valList[index];
-      if (this.#isBackgroundFetch(v)) {
-        v.__abortController.abort(new Error("deleted"));
-      } else {
-        const k = this.#keyList[index];
-        if (this.#hasDispose) {
-          this.#dispose?.(v, k, reason);
-        }
-        if (this.#hasDisposeAfter) {
-          this.#disposed?.push([v, k, reason]);
-        }
-      }
-    }
-    this.#keyMap.clear();
-    this.#valList.fill(void 0);
-    this.#keyList.fill(void 0);
-    if (this.#ttls && this.#starts) {
-      this.#ttls.fill(0);
-      this.#starts.fill(0);
-    }
-    if (this.#sizes) {
-      this.#sizes.fill(0);
-    }
-    this.#head = 0;
-    this.#tail = 0;
-    this.#free.length = 0;
-    this.#calculatedSize = 0;
-    this.#size = 0;
-    if (this.#hasDisposeAfter && this.#disposed) {
-      const dt = this.#disposed;
-      let task;
-      while (task = dt?.shift()) {
-        this.#disposeAfter?.(...task);
-      }
-    }
   }
 };
 
@@ -1597,11 +120,11 @@ function bytesToHex(bytes) {
   abytes(bytes);
   if (hasHexBuiltin)
     return bytes.toHex();
-  let hex3 = "";
+  let hex4 = "";
   for (let i2 = 0; i2 < bytes.length; i2++) {
-    hex3 += hexes[bytes[i2]];
+    hex4 += hexes[bytes[i2]];
   }
-  return hex3;
+  return hex4;
 }
 var asciis = { _0: 48, _9: 57, A: 65, F: 70, a: 97, f: 102 };
 function asciiToBase16(ch) {
@@ -1613,21 +136,21 @@ function asciiToBase16(ch) {
     return ch - (asciis.a - 10);
   return;
 }
-function hexToBytes(hex3) {
-  if (typeof hex3 !== "string")
-    throw new Error("hex string expected, got " + typeof hex3);
+function hexToBytes(hex4) {
+  if (typeof hex4 !== "string")
+    throw new Error("hex string expected, got " + typeof hex4);
   if (hasHexBuiltin)
-    return Uint8Array.fromHex(hex3);
-  const hl = hex3.length;
+    return Uint8Array.fromHex(hex4);
+  const hl = hex4.length;
   const al = hl / 2;
   if (hl % 2)
     throw new Error("hex string expected, got unpadded hex of length " + hl);
   const array2 = new Uint8Array(al);
   for (let ai = 0, hi = 0; ai < al; ai++, hi += 2) {
-    const n1 = asciiToBase16(hex3.charCodeAt(hi));
-    const n2 = asciiToBase16(hex3.charCodeAt(hi + 1));
+    const n1 = asciiToBase16(hex4.charCodeAt(hi));
+    const n2 = asciiToBase16(hex4.charCodeAt(hi + 1));
     if (n1 === void 0 || n2 === void 0) {
-      const char = hex3[hi] + hex3[hi + 1];
+      const char = hex4[hi] + hex4[hi + 1];
       throw new Error('hex string expected, got non-hex character "' + char + '" at index ' + hi);
     }
     array2[ai] = n1 * 16 + n2;
@@ -1950,13 +473,13 @@ function abignumber(n) {
   return n;
 }
 function numberToHexUnpadded(num2) {
-  const hex3 = abignumber(num2).toString(16);
-  return hex3.length & 1 ? "0" + hex3 : hex3;
+  const hex4 = abignumber(num2).toString(16);
+  return hex4.length & 1 ? "0" + hex4 : hex4;
 }
-function hexToNumber(hex3) {
-  if (typeof hex3 !== "string")
-    throw new Error("hex string expected, got " + typeof hex3);
-  return hex3 === "" ? _0n : BigInt("0x" + hex3);
+function hexToNumber(hex4) {
+  if (typeof hex4 !== "string")
+    throw new Error("hex string expected, got " + typeof hex4);
+  return hex4 === "" ? _0n : BigInt("0x" + hex4);
 }
 function bytesToNumberBE(bytes) {
   return hexToNumber(bytesToHex(bytes));
@@ -2118,8 +641,8 @@ function invert(number4, modulo) {
     const n = y - v * q;
     b = a, a = r, x = u, y = v, u = m, v = n;
   }
-  const gcd2 = b;
-  if (gcd2 !== _1n2)
+  const gcd3 = b;
+  if (gcd3 !== _1n2)
     throw new Error("invert: does not exist");
   return mod(x, modulo);
 }
@@ -2875,12 +1398,12 @@ var DER = {
       const { Err: E } = DER;
       if (num2 < _0n4)
         throw new E("integer: negative integers are not allowed");
-      let hex3 = numberToHexUnpadded(num2);
-      if (Number.parseInt(hex3[0], 16) & 8)
-        hex3 = "00" + hex3;
-      if (hex3.length & 1)
+      let hex4 = numberToHexUnpadded(num2);
+      if (Number.parseInt(hex4[0], 16) & 8)
+        hex4 = "00" + hex4;
+      if (hex4.length & 1)
         throw new E("unexpected DER parsing assertion: unpadded hex");
-      return hex3;
+      return hex4;
     },
     decode(data) {
       const { Err: E } = DER;
@@ -3095,8 +1618,8 @@ function weierstrass(params, extraOpts = {}) {
       P.assertValidity();
       return P;
     }
-    static fromHex(hex3) {
-      return Point.fromBytes(hexToBytes(hex3));
+    static fromHex(hex4) {
+      return Point.fromBytes(hexToBytes(hex4));
     }
     get x() {
       return this.toAffine().x;
@@ -3482,8 +2005,8 @@ function ecdsa(Point, hash2, ecdsaOpts = {}) {
       const s = bytes.subarray(L, L * 2);
       return new Signature(Fn.fromBytes(r), Fn.fromBytes(s), recid);
     }
-    static fromHex(hex3, format) {
-      return this.fromBytes(hexToBytes(hex3), format);
+    static fromHex(hex4, format) {
+      return this.fromBytes(hexToBytes(hex4), format);
     }
     assertRecovery() {
       const { recovery } = this;
@@ -3923,7 +2446,7 @@ var powers = /* @__PURE__ */ (() => {
     res.push(2 ** i2);
   return res;
 })();
-function convertRadix2(data, from, to, padding2) {
+function convertRadix2(data, from, to, padding3) {
   aArr(data);
   if (from <= 0 || from > 32)
     throw new Error(`convertRadix2: wrong from=${from}`);
@@ -3953,11 +2476,11 @@ function convertRadix2(data, from, to, padding2) {
     carry &= pow - 1;
   }
   carry = carry << to - pos & mask;
-  if (!padding2 && pos >= from)
+  if (!padding3 && pos >= from)
     throw new Error("Excess padding");
-  if (!padding2 && carry > 0)
+  if (!padding3 && carry > 0)
     throw new Error(`Non-zero padding: ${carry}`);
-  if (padding2 && pos > 0)
+  if (padding3 && pos > 0)
     res.push(carry >>> 0);
   return res;
 }
@@ -3993,10 +2516,10 @@ var hasBase64Builtin = /* @__PURE__ */ (() => typeof Uint8Array.from([]).toBase6
 var decodeBase64Builtin = (s, isUrl) => {
   astr("base64", s);
   const re = isUrl ? /^[A-Za-z0-9=_-]+$/ : /^[A-Za-z0-9=+/]+$/;
-  const alphabet2 = isUrl ? "base64url" : "base64";
+  const alphabet3 = isUrl ? "base64url" : "base64";
   if (s.length > 0 && !re.test(s))
     throw new Error("invalid base64");
-  return Uint8Array.fromBase64(s, { alphabet: alphabet2, lastChunkHandling: "strict" });
+  return Uint8Array.fromBase64(s, { alphabet: alphabet3, lastChunkHandling: "strict" });
 };
 var base64 = hasBase64Builtin ? {
   encode(b) {
@@ -5911,11 +4434,11 @@ function parseTLV(data) {
 function nsecEncode(key) {
   return encodeBytes("nsec", key);
 }
-function npubEncode(hex3) {
-  return encodeBytes("npub", hexToBytes(hex3));
+function npubEncode(hex4) {
+  return encodeBytes("npub", hexToBytes(hex4));
 }
-function noteEncode(hex3) {
-  return encodeBytes("note", hexToBytes(hex3));
+function noteEncode(hex4) {
+  return encodeBytes("note", hexToBytes(hex4));
 }
 function encodeBech32(prefix, data) {
   let words = bech32.toWords(data);
@@ -6179,10 +4702,10 @@ __export2(nip13_exports, {
   getPow: () => getPow,
   minePow: () => minePow
 });
-function getPow(hex3) {
+function getPow(hex4) {
   let count = 0;
   for (let i2 = 0; i2 < 64; i2 += 8) {
-    const nibble = parseInt(hex3.substring(i2, i2 + 8), 16);
+    const nibble = parseInt(hex4.substring(i2, i2 + 8), 16);
     if (nibble === 0) {
       count += 32;
     } else {
@@ -7852,6 +6375,1505 @@ async function validateEvent2(event, url2, method, body) {
   return true;
 }
 
+// node_modules/@nostrify/nostrify/dist/NBrowserSigner.js
+var NBrowserSigner = class {
+  #timeout;
+  #verifyEvent;
+  constructor(opts) {
+    this.#timeout = opts?.timeout ?? 3e3;
+    this.#verifyEvent = opts?.verifyEvent ?? verifyEvent;
+  }
+  /** Wait for `globalThis.nostr` to become available, polling every 100ms up to the configured timeout. */
+  async awaitNostr() {
+    const nostr = globalThis.nostr;
+    if (nostr) {
+      return nostr;
+    }
+    const deadline = Date.now() + this.#timeout;
+    return new Promise((resolve, reject) => {
+      const interval = setInterval(() => {
+        const nostr2 = globalThis.nostr;
+        if (nostr2) {
+          clearInterval(interval);
+          resolve(nostr2);
+        } else if (Date.now() >= deadline) {
+          clearInterval(interval);
+          reject(new Error("Browser extension not available"));
+        }
+      }, 100);
+    });
+  }
+  async getPublicKey() {
+    const nostr = await this.awaitNostr();
+    const pubkey = await nostr.getPublicKey();
+    if (typeof pubkey !== "string") {
+      throw new Error(`Nostr public key retrieval failed: expected string, got ${JSON.stringify(pubkey)}`);
+    }
+    return pubkey;
+  }
+  async signEvent(event) {
+    const nostr = await this.awaitNostr();
+    const signed = await nostr.signEvent(event);
+    if (typeof signed !== "object" || !signed.id || !signed.pubkey || !signed.sig) {
+      throw new Error(
+        `Nostr event signing failed: expected object with id, pubkey, and sig, got ${JSON.stringify(signed)}`
+      );
+    }
+    const normalized = {
+      id: signed.id,
+      pubkey: signed.pubkey,
+      kind: signed.kind,
+      content: signed.content,
+      tags: signed.tags,
+      created_at: signed.created_at,
+      sig: signed.sig
+    };
+    if (!this.#verifyEvent(normalized)) {
+      throw new Error("Nostr event signing failed: the extension returned an invalid event");
+    }
+    return normalized;
+  }
+  async getRelays() {
+    const nostr = await this.awaitNostr();
+    if (!nostr.getRelays) {
+      return {};
+    }
+    const relays = await nostr.getRelays();
+    if (typeof relays !== "object" || relays === null) {
+      throw new Error(`Nostr getRelays failed: expected object, got ${JSON.stringify(relays)}`);
+    }
+    return relays;
+  }
+  get nip04() {
+    const nostr = globalThis.nostr;
+    if (nostr && !nostr.nip04) {
+      return void 0;
+    }
+    return {
+      encrypt: async (pubkey, plaintext) => {
+        const nostr2 = await this.awaitNostr();
+        if (!nostr2.nip04) {
+          throw new Error("NIP-04 encryption not supported by extension");
+        }
+        const encrypted = await nostr2.nip04.encrypt(pubkey, plaintext);
+        if (typeof encrypted !== "string") {
+          throw new Error(`NIP-04 encryption failed: expected string result, got ${JSON.stringify(encrypted)}`);
+        }
+        return encrypted;
+      },
+      decrypt: async (pubkey, ciphertext) => {
+        const nostr2 = await this.awaitNostr();
+        if (!nostr2.nip04) {
+          throw new Error("NIP-04 decryption not supported by extension");
+        }
+        const decrypted = await nostr2.nip04.decrypt(pubkey, ciphertext);
+        if (typeof decrypted !== "string") {
+          throw new Error(`NIP-04 decryption failed: expected string result, got ${JSON.stringify(decrypted)}`);
+        }
+        return decrypted;
+      }
+    };
+  }
+  get nip44() {
+    const nostr = globalThis.nostr;
+    if (nostr && !nostr.nip44) {
+      return void 0;
+    }
+    return {
+      encrypt: async (pubkey, plaintext) => {
+        const nostr2 = await this.awaitNostr();
+        if (!nostr2.nip44) {
+          throw new Error("NIP-44 encryption not supported by extension");
+        }
+        const encrypted = await nostr2.nip44.encrypt(pubkey, plaintext);
+        if (typeof encrypted !== "string") {
+          throw new Error(`NIP-44 encryption failed: expected string result, got ${JSON.stringify(encrypted)}`);
+        }
+        return encrypted;
+      },
+      decrypt: async (pubkey, ciphertext) => {
+        const nostr2 = await this.awaitNostr();
+        if (!nostr2.nip44) {
+          throw new Error("NIP-44 decryption not supported by extension");
+        }
+        const decrypted = await nostr2.nip44.decrypt(pubkey, ciphertext);
+        if (typeof decrypted !== "string") {
+          throw new Error(`NIP-44 decryption failed: expected string result, got ${JSON.stringify(decrypted)}`);
+        }
+        return decrypted;
+      }
+    };
+  }
+};
+
+// node_modules/lru-cache/dist/esm/index.js
+var perf = typeof performance === "object" && performance && typeof performance.now === "function" ? performance : Date;
+var warned = /* @__PURE__ */ new Set();
+var PROCESS = typeof process === "object" && !!process ? process : {};
+var emitWarning = (msg, type, code, fn) => {
+  typeof PROCESS.emitWarning === "function" ? PROCESS.emitWarning(msg, type, code, fn) : console.error(`[${code}] ${type}: ${msg}`);
+};
+var AC = globalThis.AbortController;
+var AS = globalThis.AbortSignal;
+if (typeof AC === "undefined") {
+  AS = class AbortSignal {
+    onabort;
+    _onabort = [];
+    reason;
+    aborted = false;
+    addEventListener(_, fn) {
+      this._onabort.push(fn);
+    }
+  };
+  AC = class AbortController {
+    constructor() {
+      warnACPolyfill();
+    }
+    signal = new AS();
+    abort(reason) {
+      if (this.signal.aborted)
+        return;
+      this.signal.reason = reason;
+      this.signal.aborted = true;
+      for (const fn of this.signal._onabort) {
+        fn(reason);
+      }
+      this.signal.onabort?.(reason);
+    }
+  };
+  let printACPolyfillWarning = PROCESS.env?.LRU_CACHE_IGNORE_AC_WARNING !== "1";
+  const warnACPolyfill = () => {
+    if (!printACPolyfillWarning)
+      return;
+    printACPolyfillWarning = false;
+    emitWarning("AbortController is not defined. If using lru-cache in node 14, load an AbortController polyfill from the `node-abort-controller` package. A minimal polyfill is provided for use by LRUCache.fetch(), but it should not be relied upon in other contexts (eg, passing it to other APIs that use AbortController/AbortSignal might have undesirable effects). You may disable this with LRU_CACHE_IGNORE_AC_WARNING=1 in the env.", "NO_ABORT_CONTROLLER", "ENOTSUP", warnACPolyfill);
+  };
+}
+var shouldWarn = (code) => !warned.has(code);
+var isPosInt = (n) => n && n === Math.floor(n) && n > 0 && isFinite(n);
+var getUintArray = (max) => !isPosInt(max) ? null : max <= Math.pow(2, 8) ? Uint8Array : max <= Math.pow(2, 16) ? Uint16Array : max <= Math.pow(2, 32) ? Uint32Array : max <= Number.MAX_SAFE_INTEGER ? ZeroArray : null;
+var ZeroArray = class extends Array {
+  constructor(size) {
+    super(size);
+    this.fill(0);
+  }
+};
+var Stack = class _Stack {
+  heap;
+  length;
+  // private constructor
+  static #constructing = false;
+  static create(max) {
+    const HeapCls = getUintArray(max);
+    if (!HeapCls)
+      return [];
+    _Stack.#constructing = true;
+    const s = new _Stack(max, HeapCls);
+    _Stack.#constructing = false;
+    return s;
+  }
+  constructor(max, HeapCls) {
+    if (!_Stack.#constructing) {
+      throw new TypeError("instantiate Stack using Stack.create(n)");
+    }
+    this.heap = new HeapCls(max);
+    this.length = 0;
+  }
+  push(n) {
+    this.heap[this.length++] = n;
+  }
+  pop() {
+    return this.heap[--this.length];
+  }
+};
+var LRUCache = class _LRUCache {
+  // options that cannot be changed without disaster
+  #max;
+  #maxSize;
+  #dispose;
+  #disposeAfter;
+  #fetchMethod;
+  #memoMethod;
+  /**
+   * {@link LRUCache.OptionsBase.ttl}
+   */
+  ttl;
+  /**
+   * {@link LRUCache.OptionsBase.ttlResolution}
+   */
+  ttlResolution;
+  /**
+   * {@link LRUCache.OptionsBase.ttlAutopurge}
+   */
+  ttlAutopurge;
+  /**
+   * {@link LRUCache.OptionsBase.updateAgeOnGet}
+   */
+  updateAgeOnGet;
+  /**
+   * {@link LRUCache.OptionsBase.updateAgeOnHas}
+   */
+  updateAgeOnHas;
+  /**
+   * {@link LRUCache.OptionsBase.allowStale}
+   */
+  allowStale;
+  /**
+   * {@link LRUCache.OptionsBase.noDisposeOnSet}
+   */
+  noDisposeOnSet;
+  /**
+   * {@link LRUCache.OptionsBase.noUpdateTTL}
+   */
+  noUpdateTTL;
+  /**
+   * {@link LRUCache.OptionsBase.maxEntrySize}
+   */
+  maxEntrySize;
+  /**
+   * {@link LRUCache.OptionsBase.sizeCalculation}
+   */
+  sizeCalculation;
+  /**
+   * {@link LRUCache.OptionsBase.noDeleteOnFetchRejection}
+   */
+  noDeleteOnFetchRejection;
+  /**
+   * {@link LRUCache.OptionsBase.noDeleteOnStaleGet}
+   */
+  noDeleteOnStaleGet;
+  /**
+   * {@link LRUCache.OptionsBase.allowStaleOnFetchAbort}
+   */
+  allowStaleOnFetchAbort;
+  /**
+   * {@link LRUCache.OptionsBase.allowStaleOnFetchRejection}
+   */
+  allowStaleOnFetchRejection;
+  /**
+   * {@link LRUCache.OptionsBase.ignoreFetchAbort}
+   */
+  ignoreFetchAbort;
+  // computed properties
+  #size;
+  #calculatedSize;
+  #keyMap;
+  #keyList;
+  #valList;
+  #next;
+  #prev;
+  #head;
+  #tail;
+  #free;
+  #disposed;
+  #sizes;
+  #starts;
+  #ttls;
+  #hasDispose;
+  #hasFetchMethod;
+  #hasDisposeAfter;
+  /**
+   * Do not call this method unless you need to inspect the
+   * inner workings of the cache.  If anything returned by this
+   * object is modified in any way, strange breakage may occur.
+   *
+   * These fields are private for a reason!
+   *
+   * @internal
+   */
+  static unsafeExposeInternals(c) {
+    return {
+      // properties
+      starts: c.#starts,
+      ttls: c.#ttls,
+      sizes: c.#sizes,
+      keyMap: c.#keyMap,
+      keyList: c.#keyList,
+      valList: c.#valList,
+      next: c.#next,
+      prev: c.#prev,
+      get head() {
+        return c.#head;
+      },
+      get tail() {
+        return c.#tail;
+      },
+      free: c.#free,
+      // methods
+      isBackgroundFetch: (p) => c.#isBackgroundFetch(p),
+      backgroundFetch: (k, index, options, context) => c.#backgroundFetch(k, index, options, context),
+      moveToTail: (index) => c.#moveToTail(index),
+      indexes: (options) => c.#indexes(options),
+      rindexes: (options) => c.#rindexes(options),
+      isStale: (index) => c.#isStale(index)
+    };
+  }
+  // Protected read-only members
+  /**
+   * {@link LRUCache.OptionsBase.max} (read-only)
+   */
+  get max() {
+    return this.#max;
+  }
+  /**
+   * {@link LRUCache.OptionsBase.maxSize} (read-only)
+   */
+  get maxSize() {
+    return this.#maxSize;
+  }
+  /**
+   * The total computed size of items in the cache (read-only)
+   */
+  get calculatedSize() {
+    return this.#calculatedSize;
+  }
+  /**
+   * The number of items stored in the cache (read-only)
+   */
+  get size() {
+    return this.#size;
+  }
+  /**
+   * {@link LRUCache.OptionsBase.fetchMethod} (read-only)
+   */
+  get fetchMethod() {
+    return this.#fetchMethod;
+  }
+  get memoMethod() {
+    return this.#memoMethod;
+  }
+  /**
+   * {@link LRUCache.OptionsBase.dispose} (read-only)
+   */
+  get dispose() {
+    return this.#dispose;
+  }
+  /**
+   * {@link LRUCache.OptionsBase.disposeAfter} (read-only)
+   */
+  get disposeAfter() {
+    return this.#disposeAfter;
+  }
+  constructor(options) {
+    const { max = 0, ttl, ttlResolution = 1, ttlAutopurge, updateAgeOnGet, updateAgeOnHas, allowStale, dispose, disposeAfter, noDisposeOnSet, noUpdateTTL, maxSize = 0, maxEntrySize = 0, sizeCalculation, fetchMethod, memoMethod, noDeleteOnFetchRejection, noDeleteOnStaleGet, allowStaleOnFetchRejection, allowStaleOnFetchAbort, ignoreFetchAbort } = options;
+    if (max !== 0 && !isPosInt(max)) {
+      throw new TypeError("max option must be a nonnegative integer");
+    }
+    const UintArray = max ? getUintArray(max) : Array;
+    if (!UintArray) {
+      throw new Error("invalid max value: " + max);
+    }
+    this.#max = max;
+    this.#maxSize = maxSize;
+    this.maxEntrySize = maxEntrySize || this.#maxSize;
+    this.sizeCalculation = sizeCalculation;
+    if (this.sizeCalculation) {
+      if (!this.#maxSize && !this.maxEntrySize) {
+        throw new TypeError("cannot set sizeCalculation without setting maxSize or maxEntrySize");
+      }
+      if (typeof this.sizeCalculation !== "function") {
+        throw new TypeError("sizeCalculation set to non-function");
+      }
+    }
+    if (memoMethod !== void 0 && typeof memoMethod !== "function") {
+      throw new TypeError("memoMethod must be a function if defined");
+    }
+    this.#memoMethod = memoMethod;
+    if (fetchMethod !== void 0 && typeof fetchMethod !== "function") {
+      throw new TypeError("fetchMethod must be a function if specified");
+    }
+    this.#fetchMethod = fetchMethod;
+    this.#hasFetchMethod = !!fetchMethod;
+    this.#keyMap = /* @__PURE__ */ new Map();
+    this.#keyList = new Array(max).fill(void 0);
+    this.#valList = new Array(max).fill(void 0);
+    this.#next = new UintArray(max);
+    this.#prev = new UintArray(max);
+    this.#head = 0;
+    this.#tail = 0;
+    this.#free = Stack.create(max);
+    this.#size = 0;
+    this.#calculatedSize = 0;
+    if (typeof dispose === "function") {
+      this.#dispose = dispose;
+    }
+    if (typeof disposeAfter === "function") {
+      this.#disposeAfter = disposeAfter;
+      this.#disposed = [];
+    } else {
+      this.#disposeAfter = void 0;
+      this.#disposed = void 0;
+    }
+    this.#hasDispose = !!this.#dispose;
+    this.#hasDisposeAfter = !!this.#disposeAfter;
+    this.noDisposeOnSet = !!noDisposeOnSet;
+    this.noUpdateTTL = !!noUpdateTTL;
+    this.noDeleteOnFetchRejection = !!noDeleteOnFetchRejection;
+    this.allowStaleOnFetchRejection = !!allowStaleOnFetchRejection;
+    this.allowStaleOnFetchAbort = !!allowStaleOnFetchAbort;
+    this.ignoreFetchAbort = !!ignoreFetchAbort;
+    if (this.maxEntrySize !== 0) {
+      if (this.#maxSize !== 0) {
+        if (!isPosInt(this.#maxSize)) {
+          throw new TypeError("maxSize must be a positive integer if specified");
+        }
+      }
+      if (!isPosInt(this.maxEntrySize)) {
+        throw new TypeError("maxEntrySize must be a positive integer if specified");
+      }
+      this.#initializeSizeTracking();
+    }
+    this.allowStale = !!allowStale;
+    this.noDeleteOnStaleGet = !!noDeleteOnStaleGet;
+    this.updateAgeOnGet = !!updateAgeOnGet;
+    this.updateAgeOnHas = !!updateAgeOnHas;
+    this.ttlResolution = isPosInt(ttlResolution) || ttlResolution === 0 ? ttlResolution : 1;
+    this.ttlAutopurge = !!ttlAutopurge;
+    this.ttl = ttl || 0;
+    if (this.ttl) {
+      if (!isPosInt(this.ttl)) {
+        throw new TypeError("ttl must be a positive integer if specified");
+      }
+      this.#initializeTTLTracking();
+    }
+    if (this.#max === 0 && this.ttl === 0 && this.#maxSize === 0) {
+      throw new TypeError("At least one of max, maxSize, or ttl is required");
+    }
+    if (!this.ttlAutopurge && !this.#max && !this.#maxSize) {
+      const code = "LRU_CACHE_UNBOUNDED";
+      if (shouldWarn(code)) {
+        warned.add(code);
+        const msg = "TTL caching without ttlAutopurge, max, or maxSize can result in unbounded memory consumption.";
+        emitWarning(msg, "UnboundedCacheWarning", code, _LRUCache);
+      }
+    }
+  }
+  /**
+   * Return the number of ms left in the item's TTL. If item is not in cache,
+   * returns `0`. Returns `Infinity` if item is in cache without a defined TTL.
+   */
+  getRemainingTTL(key) {
+    return this.#keyMap.has(key) ? Infinity : 0;
+  }
+  #initializeTTLTracking() {
+    const ttls = new ZeroArray(this.#max);
+    const starts = new ZeroArray(this.#max);
+    this.#ttls = ttls;
+    this.#starts = starts;
+    this.#setItemTTL = (index, ttl, start = perf.now()) => {
+      starts[index] = ttl !== 0 ? start : 0;
+      ttls[index] = ttl;
+      if (ttl !== 0 && this.ttlAutopurge) {
+        const t = setTimeout(() => {
+          if (this.#isStale(index)) {
+            this.#delete(this.#keyList[index], "expire");
+          }
+        }, ttl + 1);
+        if (t.unref) {
+          t.unref();
+        }
+      }
+    };
+    this.#updateItemAge = (index) => {
+      starts[index] = ttls[index] !== 0 ? perf.now() : 0;
+    };
+    this.#statusTTL = (status, index) => {
+      if (ttls[index]) {
+        const ttl = ttls[index];
+        const start = starts[index];
+        if (!ttl || !start)
+          return;
+        status.ttl = ttl;
+        status.start = start;
+        status.now = cachedNow || getNow();
+        const age = status.now - start;
+        status.remainingTTL = ttl - age;
+      }
+    };
+    let cachedNow = 0;
+    const getNow = () => {
+      const n = perf.now();
+      if (this.ttlResolution > 0) {
+        cachedNow = n;
+        const t = setTimeout(() => cachedNow = 0, this.ttlResolution);
+        if (t.unref) {
+          t.unref();
+        }
+      }
+      return n;
+    };
+    this.getRemainingTTL = (key) => {
+      const index = this.#keyMap.get(key);
+      if (index === void 0) {
+        return 0;
+      }
+      const ttl = ttls[index];
+      const start = starts[index];
+      if (!ttl || !start) {
+        return Infinity;
+      }
+      const age = (cachedNow || getNow()) - start;
+      return ttl - age;
+    };
+    this.#isStale = (index) => {
+      const s = starts[index];
+      const t = ttls[index];
+      return !!t && !!s && (cachedNow || getNow()) - s > t;
+    };
+  }
+  // conditionally set private methods related to TTL
+  #updateItemAge = () => {
+  };
+  #statusTTL = () => {
+  };
+  #setItemTTL = () => {
+  };
+  /* c8 ignore stop */
+  #isStale = () => false;
+  #initializeSizeTracking() {
+    const sizes = new ZeroArray(this.#max);
+    this.#calculatedSize = 0;
+    this.#sizes = sizes;
+    this.#removeItemSize = (index) => {
+      this.#calculatedSize -= sizes[index];
+      sizes[index] = 0;
+    };
+    this.#requireSize = (k, v, size, sizeCalculation) => {
+      if (this.#isBackgroundFetch(v)) {
+        return 0;
+      }
+      if (!isPosInt(size)) {
+        if (sizeCalculation) {
+          if (typeof sizeCalculation !== "function") {
+            throw new TypeError("sizeCalculation must be a function");
+          }
+          size = sizeCalculation(v, k);
+          if (!isPosInt(size)) {
+            throw new TypeError("sizeCalculation return invalid (expect positive integer)");
+          }
+        } else {
+          throw new TypeError("invalid size value (must be positive integer). When maxSize or maxEntrySize is used, sizeCalculation or size must be set.");
+        }
+      }
+      return size;
+    };
+    this.#addItemSize = (index, size, status) => {
+      sizes[index] = size;
+      if (this.#maxSize) {
+        const maxSize = this.#maxSize - sizes[index];
+        while (this.#calculatedSize > maxSize) {
+          this.#evict(true);
+        }
+      }
+      this.#calculatedSize += sizes[index];
+      if (status) {
+        status.entrySize = size;
+        status.totalCalculatedSize = this.#calculatedSize;
+      }
+    };
+  }
+  #removeItemSize = (_i) => {
+  };
+  #addItemSize = (_i, _s, _st) => {
+  };
+  #requireSize = (_k, _v, size, sizeCalculation) => {
+    if (size || sizeCalculation) {
+      throw new TypeError("cannot set size without setting maxSize or maxEntrySize on cache");
+    }
+    return 0;
+  };
+  *#indexes({ allowStale = this.allowStale } = {}) {
+    if (this.#size) {
+      for (let i2 = this.#tail; true; ) {
+        if (!this.#isValidIndex(i2)) {
+          break;
+        }
+        if (allowStale || !this.#isStale(i2)) {
+          yield i2;
+        }
+        if (i2 === this.#head) {
+          break;
+        } else {
+          i2 = this.#prev[i2];
+        }
+      }
+    }
+  }
+  *#rindexes({ allowStale = this.allowStale } = {}) {
+    if (this.#size) {
+      for (let i2 = this.#head; true; ) {
+        if (!this.#isValidIndex(i2)) {
+          break;
+        }
+        if (allowStale || !this.#isStale(i2)) {
+          yield i2;
+        }
+        if (i2 === this.#tail) {
+          break;
+        } else {
+          i2 = this.#next[i2];
+        }
+      }
+    }
+  }
+  #isValidIndex(index) {
+    return index !== void 0 && this.#keyMap.get(this.#keyList[index]) === index;
+  }
+  /**
+   * Return a generator yielding `[key, value]` pairs,
+   * in order from most recently used to least recently used.
+   */
+  *entries() {
+    for (const i2 of this.#indexes()) {
+      if (this.#valList[i2] !== void 0 && this.#keyList[i2] !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
+        yield [this.#keyList[i2], this.#valList[i2]];
+      }
+    }
+  }
+  /**
+   * Inverse order version of {@link LRUCache.entries}
+   *
+   * Return a generator yielding `[key, value]` pairs,
+   * in order from least recently used to most recently used.
+   */
+  *rentries() {
+    for (const i2 of this.#rindexes()) {
+      if (this.#valList[i2] !== void 0 && this.#keyList[i2] !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
+        yield [this.#keyList[i2], this.#valList[i2]];
+      }
+    }
+  }
+  /**
+   * Return a generator yielding the keys in the cache,
+   * in order from most recently used to least recently used.
+   */
+  *keys() {
+    for (const i2 of this.#indexes()) {
+      const k = this.#keyList[i2];
+      if (k !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
+        yield k;
+      }
+    }
+  }
+  /**
+   * Inverse order version of {@link LRUCache.keys}
+   *
+   * Return a generator yielding the keys in the cache,
+   * in order from least recently used to most recently used.
+   */
+  *rkeys() {
+    for (const i2 of this.#rindexes()) {
+      const k = this.#keyList[i2];
+      if (k !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
+        yield k;
+      }
+    }
+  }
+  /**
+   * Return a generator yielding the values in the cache,
+   * in order from most recently used to least recently used.
+   */
+  *values() {
+    for (const i2 of this.#indexes()) {
+      const v = this.#valList[i2];
+      if (v !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
+        yield this.#valList[i2];
+      }
+    }
+  }
+  /**
+   * Inverse order version of {@link LRUCache.values}
+   *
+   * Return a generator yielding the values in the cache,
+   * in order from least recently used to most recently used.
+   */
+  *rvalues() {
+    for (const i2 of this.#rindexes()) {
+      const v = this.#valList[i2];
+      if (v !== void 0 && !this.#isBackgroundFetch(this.#valList[i2])) {
+        yield this.#valList[i2];
+      }
+    }
+  }
+  /**
+   * Iterating over the cache itself yields the same results as
+   * {@link LRUCache.entries}
+   */
+  [Symbol.iterator]() {
+    return this.entries();
+  }
+  /**
+   * A String value that is used in the creation of the default string
+   * description of an object. Called by the built-in method
+   * `Object.prototype.toString`.
+   */
+  [Symbol.toStringTag] = "LRUCache";
+  /**
+   * Find a value for which the supplied fn method returns a truthy value,
+   * similar to `Array.find()`. fn is called as `fn(value, key, cache)`.
+   */
+  find(fn, getOptions = {}) {
+    for (const i2 of this.#indexes()) {
+      const v = this.#valList[i2];
+      const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
+      if (value === void 0)
+        continue;
+      if (fn(value, this.#keyList[i2], this)) {
+        return this.get(this.#keyList[i2], getOptions);
+      }
+    }
+  }
+  /**
+   * Call the supplied function on each item in the cache, in order from most
+   * recently used to least recently used.
+   *
+   * `fn` is called as `fn(value, key, cache)`.
+   *
+   * If `thisp` is provided, function will be called in the `this`-context of
+   * the provided object, or the cache if no `thisp` object is provided.
+   *
+   * Does not update age or recenty of use, or iterate over stale values.
+   */
+  forEach(fn, thisp = this) {
+    for (const i2 of this.#indexes()) {
+      const v = this.#valList[i2];
+      const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
+      if (value === void 0)
+        continue;
+      fn.call(thisp, value, this.#keyList[i2], this);
+    }
+  }
+  /**
+   * The same as {@link LRUCache.forEach} but items are iterated over in
+   * reverse order.  (ie, less recently used items are iterated over first.)
+   */
+  rforEach(fn, thisp = this) {
+    for (const i2 of this.#rindexes()) {
+      const v = this.#valList[i2];
+      const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
+      if (value === void 0)
+        continue;
+      fn.call(thisp, value, this.#keyList[i2], this);
+    }
+  }
+  /**
+   * Delete any stale entries. Returns true if anything was removed,
+   * false otherwise.
+   */
+  purgeStale() {
+    let deleted = false;
+    for (const i2 of this.#rindexes({ allowStale: true })) {
+      if (this.#isStale(i2)) {
+        this.#delete(this.#keyList[i2], "expire");
+        deleted = true;
+      }
+    }
+    return deleted;
+  }
+  /**
+   * Get the extended info about a given entry, to get its value, size, and
+   * TTL info simultaneously. Returns `undefined` if the key is not present.
+   *
+   * Unlike {@link LRUCache#dump}, which is designed to be portable and survive
+   * serialization, the `start` value is always the current timestamp, and the
+   * `ttl` is a calculated remaining time to live (negative if expired).
+   *
+   * Always returns stale values, if their info is found in the cache, so be
+   * sure to check for expirations (ie, a negative {@link LRUCache.Entry#ttl})
+   * if relevant.
+   */
+  info(key) {
+    const i2 = this.#keyMap.get(key);
+    if (i2 === void 0)
+      return void 0;
+    const v = this.#valList[i2];
+    const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
+    if (value === void 0)
+      return void 0;
+    const entry = { value };
+    if (this.#ttls && this.#starts) {
+      const ttl = this.#ttls[i2];
+      const start = this.#starts[i2];
+      if (ttl && start) {
+        const remain = ttl - (perf.now() - start);
+        entry.ttl = remain;
+        entry.start = Date.now();
+      }
+    }
+    if (this.#sizes) {
+      entry.size = this.#sizes[i2];
+    }
+    return entry;
+  }
+  /**
+   * Return an array of [key, {@link LRUCache.Entry}] tuples which can be
+   * passed to {@link LRLUCache#load}.
+   *
+   * The `start` fields are calculated relative to a portable `Date.now()`
+   * timestamp, even if `performance.now()` is available.
+   *
+   * Stale entries are always included in the `dump`, even if
+   * {@link LRUCache.OptionsBase.allowStale} is false.
+   *
+   * Note: this returns an actual array, not a generator, so it can be more
+   * easily passed around.
+   */
+  dump() {
+    const arr = [];
+    for (const i2 of this.#indexes({ allowStale: true })) {
+      const key = this.#keyList[i2];
+      const v = this.#valList[i2];
+      const value = this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
+      if (value === void 0 || key === void 0)
+        continue;
+      const entry = { value };
+      if (this.#ttls && this.#starts) {
+        entry.ttl = this.#ttls[i2];
+        const age = perf.now() - this.#starts[i2];
+        entry.start = Math.floor(Date.now() - age);
+      }
+      if (this.#sizes) {
+        entry.size = this.#sizes[i2];
+      }
+      arr.unshift([key, entry]);
+    }
+    return arr;
+  }
+  /**
+   * Reset the cache and load in the items in entries in the order listed.
+   *
+   * The shape of the resulting cache may be different if the same options are
+   * not used in both caches.
+   *
+   * The `start` fields are assumed to be calculated relative to a portable
+   * `Date.now()` timestamp, even if `performance.now()` is available.
+   */
+  load(arr) {
+    this.clear();
+    for (const [key, entry] of arr) {
+      if (entry.start) {
+        const age = Date.now() - entry.start;
+        entry.start = perf.now() - age;
+      }
+      this.set(key, entry.value, entry);
+    }
+  }
+  /**
+   * Add a value to the cache.
+   *
+   * Note: if `undefined` is specified as a value, this is an alias for
+   * {@link LRUCache#delete}
+   *
+   * Fields on the {@link LRUCache.SetOptions} options param will override
+   * their corresponding values in the constructor options for the scope
+   * of this single `set()` operation.
+   *
+   * If `start` is provided, then that will set the effective start
+   * time for the TTL calculation. Note that this must be a previous
+   * value of `performance.now()` if supported, or a previous value of
+   * `Date.now()` if not.
+   *
+   * Options object may also include `size`, which will prevent
+   * calling the `sizeCalculation` function and just use the specified
+   * number if it is a positive integer, and `noDisposeOnSet` which
+   * will prevent calling a `dispose` function in the case of
+   * overwrites.
+   *
+   * If the `size` (or return value of `sizeCalculation`) for a given
+   * entry is greater than `maxEntrySize`, then the item will not be
+   * added to the cache.
+   *
+   * Will update the recency of the entry.
+   *
+   * If the value is `undefined`, then this is an alias for
+   * `cache.delete(key)`. `undefined` is never stored in the cache.
+   */
+  set(k, v, setOptions = {}) {
+    if (v === void 0) {
+      this.delete(k);
+      return this;
+    }
+    const { ttl = this.ttl, start, noDisposeOnSet = this.noDisposeOnSet, sizeCalculation = this.sizeCalculation, status } = setOptions;
+    let { noUpdateTTL = this.noUpdateTTL } = setOptions;
+    const size = this.#requireSize(k, v, setOptions.size || 0, sizeCalculation);
+    if (this.maxEntrySize && size > this.maxEntrySize) {
+      if (status) {
+        status.set = "miss";
+        status.maxEntrySizeExceeded = true;
+      }
+      this.#delete(k, "set");
+      return this;
+    }
+    let index = this.#size === 0 ? void 0 : this.#keyMap.get(k);
+    if (index === void 0) {
+      index = this.#size === 0 ? this.#tail : this.#free.length !== 0 ? this.#free.pop() : this.#size === this.#max ? this.#evict(false) : this.#size;
+      this.#keyList[index] = k;
+      this.#valList[index] = v;
+      this.#keyMap.set(k, index);
+      this.#next[this.#tail] = index;
+      this.#prev[index] = this.#tail;
+      this.#tail = index;
+      this.#size++;
+      this.#addItemSize(index, size, status);
+      if (status)
+        status.set = "add";
+      noUpdateTTL = false;
+    } else {
+      this.#moveToTail(index);
+      const oldVal = this.#valList[index];
+      if (v !== oldVal) {
+        if (this.#hasFetchMethod && this.#isBackgroundFetch(oldVal)) {
+          oldVal.__abortController.abort(new Error("replaced"));
+          const { __staleWhileFetching: s } = oldVal;
+          if (s !== void 0 && !noDisposeOnSet) {
+            if (this.#hasDispose) {
+              this.#dispose?.(s, k, "set");
+            }
+            if (this.#hasDisposeAfter) {
+              this.#disposed?.push([s, k, "set"]);
+            }
+          }
+        } else if (!noDisposeOnSet) {
+          if (this.#hasDispose) {
+            this.#dispose?.(oldVal, k, "set");
+          }
+          if (this.#hasDisposeAfter) {
+            this.#disposed?.push([oldVal, k, "set"]);
+          }
+        }
+        this.#removeItemSize(index);
+        this.#addItemSize(index, size, status);
+        this.#valList[index] = v;
+        if (status) {
+          status.set = "replace";
+          const oldValue = oldVal && this.#isBackgroundFetch(oldVal) ? oldVal.__staleWhileFetching : oldVal;
+          if (oldValue !== void 0)
+            status.oldValue = oldValue;
+        }
+      } else if (status) {
+        status.set = "update";
+      }
+    }
+    if (ttl !== 0 && !this.#ttls) {
+      this.#initializeTTLTracking();
+    }
+    if (this.#ttls) {
+      if (!noUpdateTTL) {
+        this.#setItemTTL(index, ttl, start);
+      }
+      if (status)
+        this.#statusTTL(status, index);
+    }
+    if (!noDisposeOnSet && this.#hasDisposeAfter && this.#disposed) {
+      const dt = this.#disposed;
+      let task;
+      while (task = dt?.shift()) {
+        this.#disposeAfter?.(...task);
+      }
+    }
+    return this;
+  }
+  /**
+   * Evict the least recently used item, returning its value or
+   * `undefined` if cache is empty.
+   */
+  pop() {
+    try {
+      while (this.#size) {
+        const val = this.#valList[this.#head];
+        this.#evict(true);
+        if (this.#isBackgroundFetch(val)) {
+          if (val.__staleWhileFetching) {
+            return val.__staleWhileFetching;
+          }
+        } else if (val !== void 0) {
+          return val;
+        }
+      }
+    } finally {
+      if (this.#hasDisposeAfter && this.#disposed) {
+        const dt = this.#disposed;
+        let task;
+        while (task = dt?.shift()) {
+          this.#disposeAfter?.(...task);
+        }
+      }
+    }
+  }
+  #evict(free) {
+    const head = this.#head;
+    const k = this.#keyList[head];
+    const v = this.#valList[head];
+    if (this.#hasFetchMethod && this.#isBackgroundFetch(v)) {
+      v.__abortController.abort(new Error("evicted"));
+    } else if (this.#hasDispose || this.#hasDisposeAfter) {
+      if (this.#hasDispose) {
+        this.#dispose?.(v, k, "evict");
+      }
+      if (this.#hasDisposeAfter) {
+        this.#disposed?.push([v, k, "evict"]);
+      }
+    }
+    this.#removeItemSize(head);
+    if (free) {
+      this.#keyList[head] = void 0;
+      this.#valList[head] = void 0;
+      this.#free.push(head);
+    }
+    if (this.#size === 1) {
+      this.#head = this.#tail = 0;
+      this.#free.length = 0;
+    } else {
+      this.#head = this.#next[head];
+    }
+    this.#keyMap.delete(k);
+    this.#size--;
+    return head;
+  }
+  /**
+   * Check if a key is in the cache, without updating the recency of use.
+   * Will return false if the item is stale, even though it is technically
+   * in the cache.
+   *
+   * Check if a key is in the cache, without updating the recency of
+   * use. Age is updated if {@link LRUCache.OptionsBase.updateAgeOnHas} is set
+   * to `true` in either the options or the constructor.
+   *
+   * Will return `false` if the item is stale, even though it is technically in
+   * the cache. The difference can be determined (if it matters) by using a
+   * `status` argument, and inspecting the `has` field.
+   *
+   * Will not update item age unless
+   * {@link LRUCache.OptionsBase.updateAgeOnHas} is set.
+   */
+  has(k, hasOptions = {}) {
+    const { updateAgeOnHas = this.updateAgeOnHas, status } = hasOptions;
+    const index = this.#keyMap.get(k);
+    if (index !== void 0) {
+      const v = this.#valList[index];
+      if (this.#isBackgroundFetch(v) && v.__staleWhileFetching === void 0) {
+        return false;
+      }
+      if (!this.#isStale(index)) {
+        if (updateAgeOnHas) {
+          this.#updateItemAge(index);
+        }
+        if (status) {
+          status.has = "hit";
+          this.#statusTTL(status, index);
+        }
+        return true;
+      } else if (status) {
+        status.has = "stale";
+        this.#statusTTL(status, index);
+      }
+    } else if (status) {
+      status.has = "miss";
+    }
+    return false;
+  }
+  /**
+   * Like {@link LRUCache#get} but doesn't update recency or delete stale
+   * items.
+   *
+   * Returns `undefined` if the item is stale, unless
+   * {@link LRUCache.OptionsBase.allowStale} is set.
+   */
+  peek(k, peekOptions = {}) {
+    const { allowStale = this.allowStale } = peekOptions;
+    const index = this.#keyMap.get(k);
+    if (index === void 0 || !allowStale && this.#isStale(index)) {
+      return;
+    }
+    const v = this.#valList[index];
+    return this.#isBackgroundFetch(v) ? v.__staleWhileFetching : v;
+  }
+  #backgroundFetch(k, index, options, context) {
+    const v = index === void 0 ? void 0 : this.#valList[index];
+    if (this.#isBackgroundFetch(v)) {
+      return v;
+    }
+    const ac = new AC();
+    const { signal } = options;
+    signal?.addEventListener("abort", () => ac.abort(signal.reason), {
+      signal: ac.signal
+    });
+    const fetchOpts = {
+      signal: ac.signal,
+      options,
+      context
+    };
+    const cb = (v3, updateCache = false) => {
+      const { aborted: aborted2 } = ac.signal;
+      const ignoreAbort = options.ignoreFetchAbort && v3 !== void 0;
+      if (options.status) {
+        if (aborted2 && !updateCache) {
+          options.status.fetchAborted = true;
+          options.status.fetchError = ac.signal.reason;
+          if (ignoreAbort)
+            options.status.fetchAbortIgnored = true;
+        } else {
+          options.status.fetchResolved = true;
+        }
+      }
+      if (aborted2 && !ignoreAbort && !updateCache) {
+        return fetchFail(ac.signal.reason);
+      }
+      const bf2 = p;
+      if (this.#valList[index] === p) {
+        if (v3 === void 0) {
+          if (bf2.__staleWhileFetching) {
+            this.#valList[index] = bf2.__staleWhileFetching;
+          } else {
+            this.#delete(k, "fetch");
+          }
+        } else {
+          if (options.status)
+            options.status.fetchUpdated = true;
+          this.set(k, v3, fetchOpts.options);
+        }
+      }
+      return v3;
+    };
+    const eb = (er) => {
+      if (options.status) {
+        options.status.fetchRejected = true;
+        options.status.fetchError = er;
+      }
+      return fetchFail(er);
+    };
+    const fetchFail = (er) => {
+      const { aborted: aborted2 } = ac.signal;
+      const allowStaleAborted = aborted2 && options.allowStaleOnFetchAbort;
+      const allowStale = allowStaleAborted || options.allowStaleOnFetchRejection;
+      const noDelete = allowStale || options.noDeleteOnFetchRejection;
+      const bf2 = p;
+      if (this.#valList[index] === p) {
+        const del = !noDelete || bf2.__staleWhileFetching === void 0;
+        if (del) {
+          this.#delete(k, "fetch");
+        } else if (!allowStaleAborted) {
+          this.#valList[index] = bf2.__staleWhileFetching;
+        }
+      }
+      if (allowStale) {
+        if (options.status && bf2.__staleWhileFetching !== void 0) {
+          options.status.returnedStale = true;
+        }
+        return bf2.__staleWhileFetching;
+      } else if (bf2.__returned === bf2) {
+        throw er;
+      }
+    };
+    const pcall = (res, rej) => {
+      const fmp = this.#fetchMethod?.(k, v, fetchOpts);
+      if (fmp && fmp instanceof Promise) {
+        fmp.then((v3) => res(v3 === void 0 ? void 0 : v3), rej);
+      }
+      ac.signal.addEventListener("abort", () => {
+        if (!options.ignoreFetchAbort || options.allowStaleOnFetchAbort) {
+          res(void 0);
+          if (options.allowStaleOnFetchAbort) {
+            res = (v3) => cb(v3, true);
+          }
+        }
+      });
+    };
+    if (options.status)
+      options.status.fetchDispatched = true;
+    const p = new Promise(pcall).then(cb, eb);
+    const bf = Object.assign(p, {
+      __abortController: ac,
+      __staleWhileFetching: v,
+      __returned: void 0
+    });
+    if (index === void 0) {
+      this.set(k, bf, { ...fetchOpts.options, status: void 0 });
+      index = this.#keyMap.get(k);
+    } else {
+      this.#valList[index] = bf;
+    }
+    return bf;
+  }
+  #isBackgroundFetch(p) {
+    if (!this.#hasFetchMethod)
+      return false;
+    const b = p;
+    return !!b && b instanceof Promise && b.hasOwnProperty("__staleWhileFetching") && b.__abortController instanceof AC;
+  }
+  async fetch(k, fetchOptions = {}) {
+    const {
+      // get options
+      allowStale = this.allowStale,
+      updateAgeOnGet = this.updateAgeOnGet,
+      noDeleteOnStaleGet = this.noDeleteOnStaleGet,
+      // set options
+      ttl = this.ttl,
+      noDisposeOnSet = this.noDisposeOnSet,
+      size = 0,
+      sizeCalculation = this.sizeCalculation,
+      noUpdateTTL = this.noUpdateTTL,
+      // fetch exclusive options
+      noDeleteOnFetchRejection = this.noDeleteOnFetchRejection,
+      allowStaleOnFetchRejection = this.allowStaleOnFetchRejection,
+      ignoreFetchAbort = this.ignoreFetchAbort,
+      allowStaleOnFetchAbort = this.allowStaleOnFetchAbort,
+      context,
+      forceRefresh = false,
+      status,
+      signal
+    } = fetchOptions;
+    if (!this.#hasFetchMethod) {
+      if (status)
+        status.fetch = "get";
+      return this.get(k, {
+        allowStale,
+        updateAgeOnGet,
+        noDeleteOnStaleGet,
+        status
+      });
+    }
+    const options = {
+      allowStale,
+      updateAgeOnGet,
+      noDeleteOnStaleGet,
+      ttl,
+      noDisposeOnSet,
+      size,
+      sizeCalculation,
+      noUpdateTTL,
+      noDeleteOnFetchRejection,
+      allowStaleOnFetchRejection,
+      allowStaleOnFetchAbort,
+      ignoreFetchAbort,
+      status,
+      signal
+    };
+    let index = this.#keyMap.get(k);
+    if (index === void 0) {
+      if (status)
+        status.fetch = "miss";
+      const p = this.#backgroundFetch(k, index, options, context);
+      return p.__returned = p;
+    } else {
+      const v = this.#valList[index];
+      if (this.#isBackgroundFetch(v)) {
+        const stale = allowStale && v.__staleWhileFetching !== void 0;
+        if (status) {
+          status.fetch = "inflight";
+          if (stale)
+            status.returnedStale = true;
+        }
+        return stale ? v.__staleWhileFetching : v.__returned = v;
+      }
+      const isStale = this.#isStale(index);
+      if (!forceRefresh && !isStale) {
+        if (status)
+          status.fetch = "hit";
+        this.#moveToTail(index);
+        if (updateAgeOnGet) {
+          this.#updateItemAge(index);
+        }
+        if (status)
+          this.#statusTTL(status, index);
+        return v;
+      }
+      const p = this.#backgroundFetch(k, index, options, context);
+      const hasStale = p.__staleWhileFetching !== void 0;
+      const staleVal = hasStale && allowStale;
+      if (status) {
+        status.fetch = isStale ? "stale" : "refresh";
+        if (staleVal && isStale)
+          status.returnedStale = true;
+      }
+      return staleVal ? p.__staleWhileFetching : p.__returned = p;
+    }
+  }
+  async forceFetch(k, fetchOptions = {}) {
+    const v = await this.fetch(k, fetchOptions);
+    if (v === void 0)
+      throw new Error("fetch() returned undefined");
+    return v;
+  }
+  memo(k, memoOptions = {}) {
+    const memoMethod = this.#memoMethod;
+    if (!memoMethod) {
+      throw new Error("no memoMethod provided to constructor");
+    }
+    const { context, forceRefresh, ...options } = memoOptions;
+    const v = this.get(k, options);
+    if (!forceRefresh && v !== void 0)
+      return v;
+    const vv = memoMethod(k, v, {
+      options,
+      context
+    });
+    this.set(k, vv, options);
+    return vv;
+  }
+  /**
+   * Return a value from the cache. Will update the recency of the cache
+   * entry found.
+   *
+   * If the key is not found, get() will return `undefined`.
+   */
+  get(k, getOptions = {}) {
+    const { allowStale = this.allowStale, updateAgeOnGet = this.updateAgeOnGet, noDeleteOnStaleGet = this.noDeleteOnStaleGet, status } = getOptions;
+    const index = this.#keyMap.get(k);
+    if (index !== void 0) {
+      const value = this.#valList[index];
+      const fetching = this.#isBackgroundFetch(value);
+      if (status)
+        this.#statusTTL(status, index);
+      if (this.#isStale(index)) {
+        if (status)
+          status.get = "stale";
+        if (!fetching) {
+          if (!noDeleteOnStaleGet) {
+            this.#delete(k, "expire");
+          }
+          if (status && allowStale)
+            status.returnedStale = true;
+          return allowStale ? value : void 0;
+        } else {
+          if (status && allowStale && value.__staleWhileFetching !== void 0) {
+            status.returnedStale = true;
+          }
+          return allowStale ? value.__staleWhileFetching : void 0;
+        }
+      } else {
+        if (status)
+          status.get = "hit";
+        if (fetching) {
+          return value.__staleWhileFetching;
+        }
+        this.#moveToTail(index);
+        if (updateAgeOnGet) {
+          this.#updateItemAge(index);
+        }
+        return value;
+      }
+    } else if (status) {
+      status.get = "miss";
+    }
+  }
+  #connect(p, n) {
+    this.#prev[n] = p;
+    this.#next[p] = n;
+  }
+  #moveToTail(index) {
+    if (index !== this.#tail) {
+      if (index === this.#head) {
+        this.#head = this.#next[index];
+      } else {
+        this.#connect(this.#prev[index], this.#next[index]);
+      }
+      this.#connect(this.#tail, index);
+      this.#tail = index;
+    }
+  }
+  /**
+   * Deletes a key out of the cache.
+   *
+   * Returns true if the key was deleted, false otherwise.
+   */
+  delete(k) {
+    return this.#delete(k, "delete");
+  }
+  #delete(k, reason) {
+    let deleted = false;
+    if (this.#size !== 0) {
+      const index = this.#keyMap.get(k);
+      if (index !== void 0) {
+        deleted = true;
+        if (this.#size === 1) {
+          this.#clear(reason);
+        } else {
+          this.#removeItemSize(index);
+          const v = this.#valList[index];
+          if (this.#isBackgroundFetch(v)) {
+            v.__abortController.abort(new Error("deleted"));
+          } else if (this.#hasDispose || this.#hasDisposeAfter) {
+            if (this.#hasDispose) {
+              this.#dispose?.(v, k, reason);
+            }
+            if (this.#hasDisposeAfter) {
+              this.#disposed?.push([v, k, reason]);
+            }
+          }
+          this.#keyMap.delete(k);
+          this.#keyList[index] = void 0;
+          this.#valList[index] = void 0;
+          if (index === this.#tail) {
+            this.#tail = this.#prev[index];
+          } else if (index === this.#head) {
+            this.#head = this.#next[index];
+          } else {
+            const pi = this.#prev[index];
+            this.#next[pi] = this.#next[index];
+            const ni = this.#next[index];
+            this.#prev[ni] = this.#prev[index];
+          }
+          this.#size--;
+          this.#free.push(index);
+        }
+      }
+    }
+    if (this.#hasDisposeAfter && this.#disposed?.length) {
+      const dt = this.#disposed;
+      let task;
+      while (task = dt?.shift()) {
+        this.#disposeAfter?.(...task);
+      }
+    }
+    return deleted;
+  }
+  /**
+   * Clear the cache entirely, throwing away all values.
+   */
+  clear() {
+    return this.#clear("delete");
+  }
+  #clear(reason) {
+    for (const index of this.#rindexes({ allowStale: true })) {
+      const v = this.#valList[index];
+      if (this.#isBackgroundFetch(v)) {
+        v.__abortController.abort(new Error("deleted"));
+      } else {
+        const k = this.#keyList[index];
+        if (this.#hasDispose) {
+          this.#dispose?.(v, k, reason);
+        }
+        if (this.#hasDisposeAfter) {
+          this.#disposed?.push([v, k, reason]);
+        }
+      }
+    }
+    this.#keyMap.clear();
+    this.#valList.fill(void 0);
+    this.#keyList.fill(void 0);
+    if (this.#ttls && this.#starts) {
+      this.#ttls.fill(0);
+      this.#starts.fill(0);
+    }
+    if (this.#sizes) {
+      this.#sizes.fill(0);
+    }
+    this.#head = 0;
+    this.#tail = 0;
+    this.#free.length = 0;
+    this.#calculatedSize = 0;
+    this.#size = 0;
+    if (this.#hasDisposeAfter && this.#disposed) {
+      const dt = this.#disposed;
+      let task;
+      while (task = dt?.shift()) {
+        this.#disposeAfter?.(...task);
+      }
+    }
+  }
+};
+
 // node_modules/@nostrify/nostrify/dist/NSet.js
 var NSet = class _NSet {
   cache;
@@ -8812,10 +8834,10 @@ function promiseAllObject(promisesObj) {
   });
 }
 function randomString(length = 10) {
-  const chars2 = "abcdefghijklmnopqrstuvwxyz";
+  const chars = "abcdefghijklmnopqrstuvwxyz";
   let str = "";
   for (let i2 = 0; i2 < length; i2++) {
-    str += chars2[Math.floor(Math.random() * chars2.length)];
+    str += chars[Math.floor(Math.random() * chars.length)];
   }
   return str;
 }
@@ -9282,8 +9304,8 @@ function cleanEnum(obj) {
     return Number.isNaN(Number.parseInt(k, 10));
   }).map((el) => el[1]);
 }
-function base64ToUint8Array(base644) {
-  const binaryString = atob(base644);
+function base64ToUint8Array(base645) {
+  const binaryString = atob(base645);
   const bytes = new Uint8Array(binaryString.length);
   for (let i2 = 0; i2 < binaryString.length; i2++) {
     bytes[i2] = binaryString.charCodeAt(i2);
@@ -9298,15 +9320,15 @@ function uint8ArrayToBase64(bytes) {
   return btoa(binaryString);
 }
 function base64urlToUint8Array(base64url3) {
-  const base644 = base64url3.replace(/-/g, "+").replace(/_/g, "/");
-  const padding2 = "=".repeat((4 - base644.length % 4) % 4);
-  return base64ToUint8Array(base644 + padding2);
+  const base645 = base64url3.replace(/-/g, "+").replace(/_/g, "/");
+  const padding3 = "=".repeat((4 - base645.length % 4) % 4);
+  return base64ToUint8Array(base645 + padding3);
 }
 function uint8ArrayToBase64url(bytes) {
   return uint8ArrayToBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 }
-function hexToUint8Array(hex3) {
-  const cleanHex = hex3.replace(/^0x/, "");
+function hexToUint8Array(hex4) {
+  const cleanHex = hex4.replace(/^0x/, "");
   if (cleanHex.length % 2 !== 0) {
     throw new Error("Invalid hex string length");
   }
@@ -9688,8 +9710,8 @@ var _undefined = /^undefined$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 var hex = /^[0-9a-fA-F]*$/;
-function fixedBase64(bodyLength, padding2) {
-  return new RegExp(`^[A-Za-z0-9+/]{${bodyLength}}${padding2}$`);
+function fixedBase64(bodyLength, padding3) {
+  return new RegExp(`^[A-Za-z0-9+/]{${bodyLength}}${padding3}$`);
 }
 function fixedBase64url(length) {
   return new RegExp(`^[A-Za-z0-9_-]{${length}}$`);
@@ -10666,8 +10688,8 @@ var $ZodBase64 = /* @__PURE__ */ $constructor("$ZodBase64", (inst, def) => {
 function isValidBase64URL(data) {
   if (!base64url.test(data))
     return false;
-  const base644 = data.replace(/[-_]/g, (c) => c === "-" ? "+" : "/");
-  const padded = base644.padEnd(Math.ceil(base644.length / 4) * 4, "=");
+  const base645 = data.replace(/[-_]/g, (c) => c === "-" ? "+" : "/");
+  const padded = base645.padEnd(Math.ceil(base645.length / 4) * 4, "=");
   return isValidBase64(padded);
 }
 var $ZodBase64URL = /* @__PURE__ */ $constructor("$ZodBase64URL", (inst, def) => {
@@ -22549,6 +22571,13 @@ var NSchema = class _NSchema {
   static id() {
     return external_exports.string().regex(/^[0-9a-f]{64}$/);
   }
+  /**
+   * Schema to validate a Schnorr signature: NIP-01's "64-bytes lowercase hex",
+   * ie. 128 hex characters.
+   */
+  static signature() {
+    return external_exports.string().regex(/^[0-9a-f]{128}$/);
+  }
   /** Nostr event schema. */
   static event() {
     return external_exports.object({
@@ -22558,7 +22587,7 @@ var NSchema = class _NSchema {
       tags: external_exports.string().array().array(),
       content: external_exports.string(),
       created_at: external_exports.number().int().nonnegative(),
-      sig: external_exports.string()
+      sig: _NSchema.signature()
     });
   }
   /**
@@ -22811,34 +22840,41 @@ var NSchema = class _NSchema {
 };
 
 // node_modules/@nostrify/nostrify/dist/NConnectSigner.js
-var NConnectSigner = class {
+var NConnectSigner = class _NConnectSigner {
+  /** Parsers, built once, since `NSchema` constructs a new schema tree on every call. */
+  static eventSchema = NSchema.json().pipe(NSchema.event());
+  static responseSchema = NSchema.json().pipe(NSchema.connectResponse());
+  static pubkeySchema = NSchema.id();
+  static relaysSchema = NSchema.json().pipe(external_exports.record(NSchema.relayUrl(), external_exports.object({ read: external_exports.boolean(), write: external_exports.boolean() })));
   relay;
   pubkey;
   signer;
   timeout;
   encryption;
-  constructor({ relay, pubkey, signer, timeout, encryption = "nip44" }) {
+  verifyEvent;
+  constructor({ relay, pubkey, signer, timeout, encryption = "nip44", verifyEvent: verifyEvent2 = verifyEvent }) {
     this.relay = relay;
     this.pubkey = pubkey;
     this.signer = signer;
     this.timeout = timeout;
     this.encryption = encryption;
+    this.verifyEvent = verifyEvent2;
   }
   async getPublicKey() {
-    return this.cmd("get_public_key", []);
+    const result = await this.cmd("get_public_key", []);
+    return _NConnectSigner.pubkeySchema.parse(result);
   }
   async signEvent(event) {
     const result = await this.cmd("sign_event", [JSON.stringify(event)]);
-    return NSchema.json().pipe(NSchema.event()).parse(result);
+    const signed = _NConnectSigner.eventSchema.parse(result);
+    if (!this.verifyEvent(signed)) {
+      throw new Error("Remote signer returned an invalid event");
+    }
+    return signed;
   }
   async getRelays() {
     const result = await this.cmd("get_relays", []);
-    return NSchema.json().pipe(
-      external_exports.record(
-        external_exports.string(),
-        external_exports.object({ read: external_exports.boolean(), write: external_exports.boolean() })
-      )
-    ).parse(result);
+    return _NConnectSigner.relaysSchema.parse(result);
   }
   nip04 = {
     encrypt: async (pubkey, plaintext) => {
@@ -22856,13 +22892,25 @@ var NConnectSigner = class {
       return this.cmd("nip44_decrypt", [pubkey, ciphertext]);
     }
   };
-  /** Send a `connect` command to the relay. It should respond with `ack`. */
+  /**
+   * Send a `connect` command to the signer. It should respond with `ack`, or,
+   * when a secret was supplied, with that secret.
+   *
+   * NIP-46 allows either answer, so both are accepted and anything else is
+   * rejected. Without this the command only reports transport failures: a
+   * signer that answered with an empty string, or with the result of some
+   * other request, was taken as connected, and the caller went on to use it.
+   */
   async connect(secret) {
     const params = [this.pubkey];
     if (secret) {
       params.push(secret);
     }
-    return this.cmd("connect", params);
+    const result = await this.cmd("connect", params);
+    if (result !== "ack" && !(secret && result === secret)) {
+      throw new Error("Remote signer did not acknowledge the connection");
+    }
+    return result;
   }
   /** Send a `ping` command to the signer. It should respond with `pong`. */
   async ping() {
@@ -22901,10 +22949,14 @@ var NConnectSigner = class {
             if (msg[0] === "CLOSED") throw new Error("Subscription closed");
             if (msg[0] === "EVENT") {
               const event2 = msg[2];
-              const decrypted = await this.decrypt(this.pubkey, event2.content);
-              const response = NSchema.json().pipe(NSchema.connectResponse()).parse(
-                decrypted
-              );
+              if (event2.pubkey !== this.pubkey) continue;
+              let response;
+              try {
+                const decrypted = await this.decrypt(this.pubkey, event2.content);
+                response = _NConnectSigner.responseSchema.parse(decrypted);
+              } catch (e) {
+                throw new Error("Failed to read the response from the remote signer", { cause: e });
+              }
               if (response.id === request.id) {
                 resolve(response);
                 return;
@@ -22928,16 +22980,49 @@ var NConnectSigner = class {
         return this.signer.nip44.encrypt(pubkey, plaintext);
     }
   }
-  /** Local decrypt depending on settings. */
+  /**
+   * Local decrypt, dispatched on the ciphertext rather than on `encryption`.
+   * NIP-46 lets a signer answer in either scheme regardless of which one the
+   * request used, so the setting says nothing about what comes back. NIP-04
+   * ciphertext ends in `?iv=<iv>`, and `?` is outside the base64 alphabet a
+   * NIP-44 payload is confined to, so the two can't be confused.
+   */
   async decrypt(pubkey, ciphertext) {
-    switch (this.encryption) {
-      case "nip04":
-        return this.signer.nip04.decrypt(pubkey, ciphertext);
-      case "nip44":
-        return this.signer.nip44.decrypt(pubkey, ciphertext);
+    const scheme = ciphertext.includes("?iv=") ? "nip04" : "nip44";
+    const nip = this.signer[scheme];
+    if (!nip) {
+      throw new Error(`Remote signer replied with ${scheme}, which the local signer does not implement`);
     }
+    return nip.decrypt(pubkey, ciphertext);
   }
 };
+
+// node_modules/@nostrify/nostrify/dist/utils/readCapped.js
+async function readCapped(stream, maxSize, message) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxSize) {
+        throw new Error(message);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
 
 // node_modules/@nostrify/nostrify/dist/NIP05.js
 var NIP05 = class _NIP05 {
@@ -22945,27 +23030,34 @@ var NIP05 = class _NIP05 {
   static regex() {
     return /^(?:([\w.+-]+)@)?((?:[\w-]+\.)+[\w-]+)$/;
   }
-  /** Nostr pubkey with relays object. */
-  static profilePointerSchema() {
-    return external_exports.object({
-      pubkey: NSchema.id(),
-      relays: NSchema.relayUrl().array().optional()
-    });
-  }
+  /** Nostr pubkey with relays object. Built once, since `NSchema` constructs a new schema tree on every call. */
+  static profilePointerSchema = external_exports.object({
+    pubkey: NSchema.id(),
+    relays: NSchema.relayUrl().array().optional()
+  });
   /** Resolve NIP-05 name to a profile pointer. */
   static async lookup(nip05, opts) {
-    const { fetch: fetch2 = globalThis.fetch.bind(globalThis), signal } = opts ?? {};
+    const {
+      fetch: fetch2 = globalThis.fetch.bind(globalThis),
+      timeout = 1e4,
+      maxSize = 1048576,
+      signal = AbortSignal.timeout(timeout)
+    } = opts ?? {};
     const match = nip05.match(_NIP05.regex());
     if (!match) throw new Error(`NIP-05: invalid name ${nip05}`);
     const [_, name = "_", domain2] = match;
     const url2 = new URL("/.well-known/nostr.json", `https://${domain2}/`);
     url2.searchParams.set("name", name);
     const response = await fetch2(url2, { signal });
-    const json2 = await response.json();
+    if (!response.ok) {
+      throw new Error(`NIP-05: ${domain2} responded ${response.status}`);
+    }
+    const body = response.body ? await readCapped(response.body, maxSize, `NIP-05: ${domain2} sent too much data`) : new Uint8Array();
+    const json2 = JSON.parse(new TextDecoder().decode(body));
     try {
       const pubkey = json2.names[name];
       const relays = json2.relays?.[pubkey];
-      return _NIP05.profilePointerSchema().parse({ pubkey, relays });
+      return _NIP05.profilePointerSchema.parse({ pubkey, relays });
     } catch {
       throw new Error(`NIP-05: no match for ${nip05}`);
     }
@@ -22992,179 +23084,275 @@ var NIP50 = class {
   }
 };
 
-// node_modules/@smithy/core/dist-es/submodules/serde/util-base64/constants-for-browser.js
-var chars = `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/`;
-var alphabetByEncoding = Object.entries(chars).reduce((acc, [i2, c]) => {
-  acc[c] = Number(i2);
-  return acc;
-}, {});
-var alphabetByValue = chars.split("");
-var bitsPerLetter = 6;
-var bitsPerByte = 8;
-var maxLetterValue = 63;
-
-// node_modules/@smithy/core/dist-es/submodules/serde/util-base64/fromBase64.browser.js
-var fromBase64 = (input) => {
-  let totalByteLength = input.length / 4 * 3;
-  if (input.slice(-2) === "==") {
-    totalByteLength -= 2;
-  } else if (input.slice(-1) === "=") {
-    totalByteLength--;
-  }
-  const out = new ArrayBuffer(totalByteLength);
-  const dataView = new DataView(out);
-  for (let i2 = 0; i2 < input.length; i2 += 4) {
-    let bits = 0;
-    let bitLength = 0;
-    for (let j = i2, limit = i2 + 3; j <= limit; j++) {
-      if (input[j] !== "=") {
-        if (!(input[j] in alphabetByEncoding)) {
-          throw new TypeError(`Invalid character ${input[j]} in base64 string.`);
-        }
-        bits |= alphabetByEncoding[input[j]] << (limit - j) * bitsPerLetter;
-        bitLength += bitsPerLetter;
-      } else {
-        bits >>= bitsPerLetter;
-      }
-    }
-    const chunkOffset = i2 / 4 * 3;
-    bits >>= bitLength % bitsPerByte;
-    const byteLength = Math.floor(bitLength / bitsPerByte);
-    for (let k = 0; k < byteLength; k++) {
-      const offset = (byteLength - k - 1) * bitsPerByte;
-      dataView.setUint8(chunkOffset + k, (bits & 255 << offset) >> offset);
-    }
-  }
-  return new Uint8Array(out);
-};
-
-// node_modules/@smithy/core/dist-es/submodules/serde/util-utf8/fromUtf8.browser.js
-var fromUtf8 = (input) => new TextEncoder().encode(input);
-
-// node_modules/@smithy/core/dist-es/submodules/serde/util-base64/toBase64.browser.js
-function toBase64(_input) {
-  let input;
-  if (typeof _input === "string") {
-    input = fromUtf8(_input);
+// node_modules/@scure/base/index.js
+function isBytes4(a) {
+  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
+}
+function abytes4(b) {
+  if (!isBytes4(b))
+    throw new TypeError("Uint8Array expected");
+}
+function isArrayOf2(isString, arr) {
+  if (!Array.isArray(arr))
+    return false;
+  if (arr.length === 0)
+    return true;
+  if (isString) {
+    return arr.every((item) => typeof item === "string");
   } else {
-    input = _input;
+    return arr.every((item) => Number.isSafeInteger(item));
   }
-  const isArrayLike = typeof input === "object" && typeof input.length === "number";
-  const isUint8Array = typeof input === "object" && typeof input.byteOffset === "number" && typeof input.byteLength === "number";
-  if (!isArrayLike && !isUint8Array) {
-    throw new Error("@smithy/util-base64: toBase64 encoder function only accepts string | Uint8Array.");
-  }
-  let str = "";
-  for (let i2 = 0; i2 < input.length; i2 += 3) {
-    let bits = 0;
-    let bitLength = 0;
-    for (let j = i2, limit = Math.min(i2 + 3, input.length); j < limit; j++) {
-      bits |= input[j] << (limit - j - 1) * bitsPerByte;
-      bitLength += bitsPerByte;
-    }
-    const bitClusterCount = Math.ceil(bitLength / bitsPerLetter);
-    bits <<= bitClusterCount * bitsPerLetter - bitLength;
-    for (let k = 1; k <= bitClusterCount; k++) {
-      const offset = (bitClusterCount - k) * bitsPerLetter;
-      str += alphabetByValue[(bits & maxLetterValue << offset) >> offset];
-    }
-    str += "==".slice(0, 4 - bitClusterCount);
-  }
-  return str;
 }
-
-// node_modules/@smithy/core/dist-es/submodules/serde/util-stream/blob/Uint8ArrayBlobAdapter.js
-function bindUint8ArrayBlobAdapter(toUtf82, fromUtf82, toBase642, fromBase642) {
-  return class Uint8ArrayBlobAdapter2 extends Uint8Array {
-    static fromString(source, encoding = "utf-8") {
-      if (typeof source === "string") {
-        if (encoding === "base64") {
-          return Uint8ArrayBlobAdapter2.mutate(fromBase642(source));
-        }
-        return Uint8ArrayBlobAdapter2.mutate(fromUtf82(source));
-      }
-      throw new Error(`Unsupported conversion from ${typeof source} to Uint8ArrayBlobAdapter.`);
-    }
-    static mutate(source) {
-      Object.setPrototypeOf(source, Uint8ArrayBlobAdapter2.prototype);
-      return source;
-    }
-    transformToString(encoding = "utf-8") {
-      if (encoding === "base64") {
-        return toBase642(this);
-      }
-      return toUtf82(this);
+function afn2(input) {
+  if (typeof input !== "function")
+    throw new TypeError("function expected");
+  return true;
+}
+function astr2(label, input) {
+  if (typeof input !== "string")
+    throw new TypeError(`${label}: string expected`);
+  return true;
+}
+function anumber4(n) {
+  if (typeof n !== "number")
+    throw new TypeError(`number expected, got ${typeof n}`);
+  if (!Number.isSafeInteger(n))
+    throw new RangeError(`invalid integer: ${n}`);
+}
+function aArr2(input) {
+  if (!Array.isArray(input))
+    throw new TypeError("array expected");
+}
+function astrArr2(label, input) {
+  if (!isArrayOf2(true, input))
+    throw new TypeError(`${label}: array of strings expected`);
+}
+function anumArr2(label, input) {
+  if (!isArrayOf2(false, input))
+    throw new TypeError(`${label}: array of numbers expected`);
+}
+// @__NO_SIDE_EFFECTS__
+function chain2(...args) {
+  const id = (a) => a;
+  const wrap = (a, b) => (c) => a(b(c));
+  const encode3 = args.map((x) => x.encode).reduceRight(wrap, id);
+  const decode4 = args.map((x) => x.decode).reduce(wrap, id);
+  return { encode: encode3, decode: decode4 };
+}
+// @__NO_SIDE_EFFECTS__
+function alphabet2(letters) {
+  const lettersA = typeof letters === "string" ? letters.split("") : letters;
+  const len = lettersA.length;
+  astrArr2("alphabet", lettersA);
+  const indexes = new Map(lettersA.map((l, i2) => [l, i2]));
+  return {
+    encode: (digits) => {
+      aArr2(digits);
+      return digits.map((i2) => {
+        if (!Number.isSafeInteger(i2) || i2 < 0 || i2 >= len)
+          throw new Error(`alphabet.encode: digit index outside alphabet "${i2}". Allowed: ${letters}`);
+        return lettersA[i2];
+      });
+    },
+    decode: (input) => {
+      aArr2(input);
+      return input.map((letter) => {
+        astr2("alphabet.decode", letter);
+        const i2 = indexes.get(letter);
+        if (i2 === void 0)
+          throw new Error(`Unknown letter: "${letter}". Allowed: ${letters}`);
+        return i2;
+      });
     }
   };
 }
-
-// node_modules/@smithy/core/dist-es/submodules/serde/util-utf8/toUtf8.browser.js
-var toUtf8 = (input) => {
-  if (typeof input === "string") {
-    return input;
-  }
-  if (typeof input !== "object" || typeof input.byteOffset !== "number" || typeof input.byteLength !== "number") {
-    throw new Error("@smithy/util-utf8: toUtf8 encoder function only accepts string | Uint8Array.");
-  }
-  return new TextDecoder("utf-8").decode(input);
-};
-
-// node_modules/@smithy/core/dist-es/submodules/serde/uuid/v4.js
-var decimalToHex = Array.from({ length: 256 }, (_, i2) => i2.toString(16).padStart(2, "0"));
-function bindV4(getRandomValues) {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return () => crypto.randomUUID();
-  }
-  return () => {
-    const rnds = new Uint8Array(16);
-    getRandomValues(rnds);
-    rnds[6] = rnds[6] & 15 | 64;
-    rnds[8] = rnds[8] & 63 | 128;
-    return decimalToHex[rnds[0]] + decimalToHex[rnds[1]] + decimalToHex[rnds[2]] + decimalToHex[rnds[3]] + "-" + decimalToHex[rnds[4]] + decimalToHex[rnds[5]] + "-" + decimalToHex[rnds[6]] + decimalToHex[rnds[7]] + "-" + decimalToHex[rnds[8]] + decimalToHex[rnds[9]] + "-" + decimalToHex[rnds[10]] + decimalToHex[rnds[11]] + decimalToHex[rnds[12]] + decimalToHex[rnds[13]] + decimalToHex[rnds[14]] + decimalToHex[rnds[15]];
+// @__NO_SIDE_EFFECTS__
+function join2(separator = "") {
+  astr2("join", separator);
+  return {
+    encode: (from) => {
+      astrArr2("join.decode", from);
+      return from.join(separator);
+    },
+    decode: (to) => {
+      astr2("join.decode", to);
+      return to.split(separator);
+    }
   };
 }
-
-// node_modules/@smithy/core/dist-es/submodules/serde/util-hex-encoding/hex-encoding.js
-var SHORT_TO_HEX = {};
-var HEX_TO_SHORT = {};
-for (let i2 = 0; i2 < 256; i2++) {
-  let encodedByte = i2.toString(16).toLowerCase();
-  if (encodedByte.length === 1) {
-    encodedByte = `0${encodedByte}`;
-  }
-  SHORT_TO_HEX[i2] = encodedByte;
-  HEX_TO_SHORT[encodedByte] = i2;
+// @__NO_SIDE_EFFECTS__
+function padding2(bits, chr = "=") {
+  anumber4(bits);
+  astr2("padding", chr);
+  return {
+    encode(data) {
+      astrArr2("padding.encode", data);
+      while (data.length * bits % 8)
+        data.push(chr);
+      return data;
+    },
+    decode(input) {
+      astrArr2("padding.decode", input);
+      let end = input.length;
+      if (end * bits % 8)
+        throw new Error("padding: invalid, string should have whole number of bytes");
+      for (; end > 0 && input[end - 1] === chr; end--) {
+        const last = end - 1;
+        const byte = last * bits;
+        if (byte % 8 === 0)
+          throw new Error("padding: invalid, string has too much padding");
+      }
+      return input.slice(0, end);
+    }
+  };
 }
-function toHex(bytes) {
-  let out = "";
-  for (let i2 = 0; i2 < bytes.byteLength; i2++) {
-    out += SHORT_TO_HEX[bytes[i2]];
-  }
-  return out;
+// @__NO_SIDE_EFFECTS__
+function normalize(fn) {
+  afn2(fn);
+  return { encode: (from) => from, decode: (to) => fn(to) };
 }
-
-// node_modules/@smithy/core/dist-es/submodules/serde/index.browser.js
-var Uint8ArrayBlobAdapter = class extends bindUint8ArrayBlobAdapter(toUtf8, fromUtf8, toBase64, fromBase64) {
+var gcd2 = (a, b) => b === 0 ? a : gcd2(b, a % b);
+var radix2carry2 = /* @__NO_SIDE_EFFECTS__ */ (from, to) => from + (to - gcd2(from, to));
+var powers2 = /* @__PURE__ */ (() => {
+  let res = [];
+  for (let i2 = 0; i2 < 40; i2++)
+    res.push(2 ** i2);
+  return res;
+})();
+function convertRadix22(data, from, to, padding3) {
+  aArr2(data);
+  if (from <= 0 || from > 32)
+    throw new RangeError(`convertRadix2: wrong from=${from}`);
+  if (to <= 0 || to > 32)
+    throw new RangeError(`convertRadix2: wrong to=${to}`);
+  if (/* @__PURE__ */ radix2carry2(from, to) > 32) {
+    throw new Error(`convertRadix2: carry overflow from=${from} to=${to} carryBits=${/* @__PURE__ */ radix2carry2(from, to)}`);
+  }
+  let carry = 0;
+  let pos = 0;
+  const max = powers2[from];
+  const mask = powers2[to] - 1;
+  const res = [];
+  for (const n of data) {
+    anumber4(n);
+    if (n >= max)
+      throw new Error(`convertRadix2: invalid data word=${n} from=${from}`);
+    carry = carry << from | n;
+    if (pos + from > 32)
+      throw new Error(`convertRadix2: carry overflow pos=${pos} from=${from}`);
+    pos += from;
+    for (; pos >= to; pos -= to)
+      res.push((carry >> pos - to & mask) >>> 0);
+    const pow = powers2[pos];
+    if (pow === void 0)
+      throw new Error("invalid carry");
+    carry &= pow - 1;
+  }
+  carry = carry << to - pos & mask;
+  if (!padding3 && pos >= from)
+    throw new Error("Excess padding");
+  if (!padding3 && carry > 0)
+    throw new Error(`Non-zero padding: ${carry}`);
+  if (padding3 && pos > 0)
+    res.push(carry >>> 0);
+  return res;
+}
+// @__NO_SIDE_EFFECTS__
+function radix22(bits, revPadding = false) {
+  anumber4(bits);
+  if (bits <= 0 || bits > 32)
+    throw new RangeError("radix2: bits should be in (0..32]");
+  if (/* @__PURE__ */ radix2carry2(8, bits) > 32 || /* @__PURE__ */ radix2carry2(bits, 8) > 32)
+    throw new RangeError("radix2: carry overflow");
+  return {
+    encode: (bytes) => {
+      if (!isBytes4(bytes))
+        throw new TypeError("radix2.encode input should be Uint8Array");
+      return convertRadix22(Array.from(bytes), 8, bits, !revPadding);
+    },
+    decode: (digits) => {
+      anumArr2("radix2.decode", digits);
+      return Uint8Array.from(convertRadix22(digits, bits, 8, revPadding));
+    }
+  };
+}
+var hasBase64Builtin2 = /* @__PURE__ */ (() => typeof Uint8Array.from([]).toBase64 === "function" && typeof Uint8Array.fromBase64 === "function")();
+var ASCII_WHITESPACE = /[\t\n\f\r ]/;
+var decodeBase64Builtin2 = (s, isUrl) => {
+  astr2("base64", s);
+  const alphabet3 = isUrl ? "base64url" : "base64";
+  if (s.length > 0 && ASCII_WHITESPACE.test(s))
+    throw new Error("invalid base64");
+  return Uint8Array.fromBase64(s, { alphabet: alphabet3, lastChunkHandling: "strict" });
 };
-var _getRandomValues = (array2) => crypto.getRandomValues(array2);
-var v4 = bindV4(_getRandomValues);
+var base644 = /* @__PURE__ */ Object.freeze(hasBase64Builtin2 ? {
+  encode(b) {
+    abytes4(b);
+    return b.toBase64();
+  },
+  decode(s) {
+    return decodeBase64Builtin2(s, false);
+  }
+} : /* @__PURE__ */ chain2(/* @__PURE__ */ radix22(6), /* @__PURE__ */ alphabet2("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"), /* @__PURE__ */ padding2(6), /* @__PURE__ */ join2("")));
+var base64urlnopad = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ chain2(/* @__PURE__ */ radix22(6), /* @__PURE__ */ alphabet2("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"), /* @__PURE__ */ join2("")));
+var hasHexBuiltin2 = /* @__PURE__ */ (() => (
+  // Require both directions before enabling the native hex path so encode/decode stay symmetric.
+  typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
+))();
+var hexBuiltin = {
+  // Keep local type guards so the native path preserves library-level input errors.
+  // Native toHex emits lowercase hex, matching the fallback alphabet and Node's hex strings.
+  encode(data) {
+    abytes4(data);
+    return data.toHex();
+  },
+  // Native fromHex accepts either hex case and rejects odd-length / non-hex syntax.
+  decode(s) {
+    astr2("hex", s);
+    return Uint8Array.fromHex(s);
+  }
+};
+var hex3 = /* @__PURE__ */ Object.freeze(hasHexBuiltin2 ? hexBuiltin : /* @__PURE__ */ chain2(/* @__PURE__ */ radix22(4), /* @__PURE__ */ alphabet2("0123456789abcdef"), /* @__PURE__ */ join2(""), /* @__PURE__ */ normalize((s) => {
+  if (typeof s !== "string" || s.length % 2 !== 0)
+    throw new TypeError(`hex.decode: expected string, got ${typeof s} with length ${s.length}`);
+  return s.toLowerCase();
+})));
 
 // node_modules/@nostrify/nostrify/dist/utils/N64.js
-var N64 = class {
+var eventSchema = NSchema.json().pipe(NSchema.event());
+var N64 = class _N64 {
   /** Encode an event as a base64 string. */
   static encodeEvent(event) {
-    return toBase64(JSON.stringify(event));
+    return base644.encode(_N64.#serialize(event));
   }
-  /** Decode an event from a base64 string. Validates the event's structure but does not verify its signature. */
-  static decodeEvent(base644) {
-    const bytes = fromBase64(base644);
+  /**
+   * Encode an event as a Base64 URL-safe string without padding (Base64url, as used by JWTs).
+   * Required by Blossom [BUD-11](https://github.com/hzrd149/blossom/blob/master/buds/11.md) for the `Authorization` header.
+   */
+  static encodeEventUrl(event) {
+    return base64urlnopad.encode(_N64.#serialize(event));
+  }
+  /**
+   * Decode an event from a base64 string. Validates the event's structure but does not verify its signature.
+   * Accepts both standard base64 and URL-safe (Base64url) encodings, with or without padding.
+   */
+  static decodeEvent(encoded) {
+    let normalized = encoded.replace(/-/g, "+").replace(/_/g, "/");
+    while (normalized.length % 4 !== 0) {
+      normalized += "=";
+    }
+    const bytes = base644.decode(normalized);
     const text = new TextDecoder().decode(bytes);
-    return NSchema.json().pipe(NSchema.event()).parse(text);
+    return eventSchema.parse(text);
+  }
+  /** JSON-encode an event to UTF-8 bytes, which is what the base64 codecs take. */
+  static #serialize(event) {
+    return new TextEncoder().encode(JSON.stringify(event));
   }
 };
 
 // node_modules/@nostrify/nostrify/dist/NIP98.js
-var NIP98 = class {
+var NIP98 = class _NIP98 {
   /** Generate an auth event template from a Request. */
   static async template(request, opts) {
     const {
@@ -23178,7 +23366,7 @@ var NIP98 = class {
     if (validatePayload) {
       const buffer = await request.clone().arrayBuffer();
       const digest = await crypto.subtle.digest("SHA-256", buffer);
-      tags.push(["payload", toHex(new Uint8Array(digest))]);
+      tags.push(["payload", hex3.encode(new Uint8Array(digest))]);
     }
     return {
       kind: 27235,
@@ -23187,11 +23375,36 @@ var NIP98 = class {
       created_at: Math.floor(Date.now() / 1e3)
     };
   }
-  /** Compare the auth event with the request, throwing a human-readable error if validation fails. */
+  /**
+   * Compare the auth event with the request, throwing a human-readable error if validation fails.
+   *
+   * Performs the four checks NIP-98 requires of a server — kind, timestamp
+   * window, `u`, `method` — plus the optional `payload` check.
+   *
+   * NIP-98 leaves the body binding to the server's discretion: clients SHOULD
+   * send a `payload` tag when the request has a body, and servers MAY check it.
+   * `validatePayload` decides which side of that this implementation takes.
+   * When it's on — the default for `POST`, `PUT` and `PATCH` — the tag is
+   * *required*, since a token that carries no payload tag binds only the URL
+   * and method, and can therefore be replayed against the same endpoint with a
+   * body of the attacker's choosing. Servers that must accept clients which
+   * omit the tag can set it to `false`, accepting that trade. A payload tag
+   * that *is* present is always checked, whatever the setting.
+   *
+   * Two things this deliberately does not do, both of which are the caller's:
+   *
+   * - **Authorization.** A valid token only proves the holder of `event.pubkey`
+   *   made this request. Deciding whether *that* pubkey may do so is yours.
+   * - **Replay defense.** NIP-98 has no nonce, so within the `maxAge` window a
+   *   captured token can be replayed verbatim against the same URL, method and
+   *   body. Servers that need exactly-once semantics should remember event IDs
+   *   for the length of the window and reject repeats.
+   */
   static async verify(request, opts) {
     const {
       maxAge = 6e4,
       validatePayload = ["POST", "PUT", "PATCH"].includes(request.method),
+      maxPayloadSize = Infinity,
       verifyEvent: verifyEvent2 = verifyEvent
     } = opts ?? {};
     const header = request.headers.get("authorization");
@@ -23205,17 +23418,13 @@ var NIP98 = class {
     let event;
     try {
       event = N64.decodeEvent(token);
-    } catch (e) {
-      if (e instanceof TypeError && e.message.includes("Incorrect padding on base64")) {
-        throw new Error("Invalid token");
-      } else {
-        throw e;
-      }
+    } catch {
+      throw new Error("Invalid token");
     }
     if (!verifyEvent2(event)) {
       throw new Error("Event signature is invalid");
     }
-    const age = Date.now() - event.created_at * 1e3;
+    const skew = Date.now() - event.created_at * 1e3;
     const u = event.tags.find(([name]) => name === "u")?.[1];
     const method = event.tags.find(([name]) => name === "method")?.[1];
     const payload = event.tags.find(([name]) => name === "payload")?.[1];
@@ -23228,18 +23437,43 @@ var NIP98 = class {
     if (method !== request.method) {
       throw new Error("Event method does not match HTTP request method");
     }
-    if (age >= maxAge) {
+    if (skew >= maxAge) {
       throw new Error("Event expired");
     }
-    if (validatePayload && payload !== void 0) {
-      const buffer = await request.clone().arrayBuffer();
-      const digest = await crypto.subtle.digest("SHA-256", buffer);
-      const hexed = toHex(new Uint8Array(digest));
+    if (skew <= -maxAge) {
+      throw new Error("Event is dated too far in the future");
+    }
+    if (validatePayload && payload === void 0) {
+      throw new Error("Event is missing the payload tag");
+    }
+    if (payload !== void 0) {
+      const body = await _NIP98.body(request, maxPayloadSize);
+      const digest = await crypto.subtle.digest("SHA-256", body);
+      const hexed = hex3.encode(new Uint8Array(digest));
       if (hexed !== payload) {
         throw new Error("Event payload does not match request body");
       }
     }
     return event;
+  }
+  /** Read the request body, refusing to hold more than `maxPayloadSize` bytes of it. */
+  static async body(request, maxPayloadSize) {
+    if (maxPayloadSize === Infinity) {
+      return new Uint8Array(await request.clone().arrayBuffer());
+    }
+    const declared = Number(request.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > maxPayloadSize) {
+      throw new Error("Request body is too large to verify");
+    }
+    const stream = request.clone().body;
+    if (!stream) {
+      return new Uint8Array();
+    }
+    return readCapped(
+      stream,
+      maxPayloadSize,
+      "Request body is too large to verify"
+    );
   }
 };
 
@@ -23336,8 +23570,8 @@ var CircularSet = class {
       return;
     }
     if (this.set.size >= this.capacity) {
-      const oldest = this.set.values().next().value;
-      if (oldest) {
+      const { value: oldest, done } = this.set.values().next();
+      if (!done) {
         this.set.delete(oldest);
       }
     }
@@ -23348,6 +23582,116 @@ var CircularSet = class {
   }
   [Symbol.iterator]() {
     return this.set.values();
+  }
+};
+
+// node_modules/@nostrify/nostrify/dist/utils/EventCollector.js
+var EventCollector = class _EventCollector {
+  /** Accepted events, keyed by event ID, in the order they were received. */
+  #events = /* @__PURE__ */ new Map();
+  /** Event ID of the current winner for each replaceable/addressable coordinate. */
+  #coords = /* @__PURE__ */ new Map();
+  /** `pubkey:id` pair -> IDs of the kind `5` events in the set that assert that deletion. */
+  #deleted = /* @__PURE__ */ new Map();
+  /** Number of events currently accepted, after replacements and deletions. */
+  get size() {
+    return this.#events.size;
+  }
+  add(event) {
+    const { id, kind, pubkey } = event;
+    if (kind === 5) {
+      this.#removeTargets(event);
+    }
+    if (this.#events.has(id) || this.#deleted.has(`${pubkey}:${id}`)) {
+      return;
+    }
+    const coord = _EventCollector.#coord(event);
+    if (coord !== void 0) {
+      const rivalId = this.#coords.get(coord);
+      const rival = rivalId === void 0 ? void 0 : this.#events.get(rivalId);
+      if (rival) {
+        if (!_EventCollector.#isNewer(event, rival)) return;
+        this.#remove(rival);
+      }
+      this.#coords.set(coord, id);
+    }
+    this.#events.set(id, event);
+    if (kind === 5) {
+      this.#assertDeletions(event);
+    }
+  }
+  /** Events in reverse-chronological order, ties broken by event ID. Matches `NSet` iteration order. */
+  toArray() {
+    return [...this.#events.values()].sort(_EventCollector.#compare);
+  }
+  /** Events in the order they were received. Matches iterating `NSet`'s backing map directly. */
+  toReceivedArray() {
+    return [...this.#events.values()];
+  }
+  /** Remove events targeted by a kind `5`, from the same author. */
+  #removeTargets(event) {
+    for (const [name, value] of event.tags) {
+      if (name !== "e") continue;
+      const target = this.#events.get(value);
+      if (target && target.pubkey === event.pubkey) {
+        this.#remove(target);
+      }
+    }
+  }
+  #remove(event) {
+    this.#events.delete(event.id);
+    const coord = _EventCollector.#coord(event);
+    if (coord !== void 0 && this.#coords.get(coord) === event.id) {
+      this.#coords.delete(coord);
+    }
+    if (event.kind === 5) {
+      this.#retractDeletions(event);
+    }
+  }
+  #assertDeletions(event) {
+    for (const [name, value] of event.tags) {
+      if (name !== "e") continue;
+      const key = `${event.pubkey}:${value}`;
+      const ids = this.#deleted.get(key);
+      if (ids) {
+        ids.add(event.id);
+      } else {
+        this.#deleted.set(key, /* @__PURE__ */ new Set([event.id]));
+      }
+    }
+  }
+  #retractDeletions(event) {
+    for (const [name, value] of event.tags) {
+      if (name !== "e") continue;
+      const key = `${event.pubkey}:${value}`;
+      const ids = this.#deleted.get(key);
+      if (ids) {
+        ids.delete(event.id);
+        if (!ids.size) this.#deleted.delete(key);
+      }
+    }
+  }
+  /** Replaceable/addressable coordinate of the event, or `undefined` if it is neither. */
+  static #coord(event) {
+    const { kind, pubkey } = event;
+    if (NKinds.replaceable(kind)) {
+      return `${kind}:${pubkey}:`;
+    }
+    if (NKinds.addressable(kind)) {
+      const d = event.tags.find(([name]) => name === "d")?.[1] || "";
+      return `${kind}:${pubkey}:${d}`;
+    }
+    return void 0;
+  }
+  /** Whether `a` sorts before `b`, ie. `a` is the newer version of a replaceable event. */
+  static #isNewer(a, b) {
+    return _EventCollector.#compare(a, b) < 0;
+  }
+  static #compare(a, b) {
+    if (a.created_at !== b.created_at) {
+      return b.created_at - a.created_at;
+    }
+    return a.id.localeCompare(b.id);
   }
 };
 
@@ -23526,8 +23870,7 @@ var NPool = class _NPool {
    * To implement a custom strategy, call `.req` directly.
    */
   async query(filters, opts) {
-    const map2 = /* @__PURE__ */ new Map();
-    const events = new NSet(map2);
+    const events = new EventCollector();
     const limit = filters.reduce(
       (result, filter) => result + getFilterLimit2(filter),
       0
@@ -23543,9 +23886,9 @@ var NPool = class _NPool {
     } catch {
     }
     if (filters.some((filter) => typeof filter.search === "string")) {
-      return [...map2.values()];
+      return events.toReceivedArray();
     } else {
-      return [...events];
+      return events.toArray();
     }
   }
   /** Close all the relays in the pool. */
@@ -24176,7 +24519,10 @@ var WebsocketBuilder = class {
 };
 
 // node_modules/@nostrify/nostrify/dist/NRelay1.js
-var NRelay1 = class {
+var NRelay1 = class _NRelay1 {
+  /** Parsers, built once, since `NSchema` constructs a new schema tree on every call. */
+  static msgSchema = NSchema.json().pipe(NSchema.relayMsg());
+  static relayInfoSchema = NSchema.relayInfo();
   socket;
   subs = /* @__PURE__ */ new Map();
   closedByUser = false;
@@ -24229,7 +24575,7 @@ var NRelay1 = class {
         return void 0;
       }
       const data = await response.json();
-      const result = NSchema.relayInfo().safeParse(data);
+      const result = _NRelay1.relayInfoSchema.safeParse(data);
       if (!result.success) {
         this.log({
           level: "warn",
@@ -24310,7 +24656,7 @@ var NRelay1 = class {
         this.close();
         return;
       }
-      const result = NSchema.json().pipe(NSchema.relayMsg()).safeParse(e.data);
+      const result = _NRelay1.msgSchema.safeParse(e.data);
       if (result.success) {
         this.log({
           level: "trace",
@@ -24464,8 +24810,7 @@ var NRelay1 = class {
     }
   }
   async query(filters, opts) {
-    const map2 = /* @__PURE__ */ new Map();
-    const events = new NSet(map2);
+    const events = new EventCollector();
     const limit = filters.reduce(
       (result, filter) => result + getFilterLimit2(filter),
       0
@@ -24480,9 +24825,9 @@ var NRelay1 = class {
       }
     }
     if (filters.some((filter) => typeof filter.search === "string")) {
-      return [...map2.values()];
+      return events.toReceivedArray();
     } else {
-      return [...events];
+      return events.toArray();
     }
   }
   async event(event, opts) {
@@ -24492,11 +24837,17 @@ var NRelay1 = class {
     } catch (e) {
       result.catch(() => {
       });
+      this.pendingEvents.delete(event.id);
       throw e;
     }
-    const [, , ok, reason] = await result;
-    if (!ok) {
-      throw new Error(reason);
+    try {
+      const [, , ok, reason] = await result;
+      if (!ok) {
+        throw new Error(reason);
+      }
+    } finally {
+      this.pendingEvents.delete(event.id);
+      this.authRetriedEvents.delete(event.id);
     }
   }
   async count(filters, opts) {
@@ -24613,7 +24964,7 @@ var NSecSigner = class {
   #secretKey;
   pubkey;
   constructor(secretKey) {
-    this.#secretKey = secretKey;
+    this.#secretKey = new Uint8Array(secretKey);
   }
   async getPublicKey() {
     return this.pubkey ??= getPublicKey(this.#secretKey);

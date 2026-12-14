@@ -4,6 +4,21 @@ var Subscribable = class {
     this.listeners = /* @__PURE__ */ new Set();
     this.subscribe = this.subscribe.bind(this);
   }
+  /**
+  * Registers a listener to be called on every update this object notifies about. Returns a function
+  * that removes the listener again — call it to stop listening. The base class never drops a listener
+  * on its own, though some subclasses clear all of theirs in `destroy()`.
+  * @param listener - Called on each update, with whatever the subclass passes to its subscribers.
+  * @returns A function that removes the listener.
+  * @example
+  * ```ts
+  * const unsubscribe = subscribable.subscribe(() => {
+  *   // react to the update
+  * })
+  *
+  * unsubscribe()
+  * ```
+  */
   subscribe(listener) {
     this.listeners.add(listener);
     this.onSubscribe();
@@ -12,11 +27,23 @@ var Subscribable = class {
       this.onUnsubscribe();
     };
   }
+  /**
+  * Returns `true` while at least one listener is registered, `false` once they have all unsubscribed.
+  * @returns `true` if at least one listener is registered.
+  */
   hasListeners() {
     return this.listeners.size > 0;
   }
+  /**
+  * Called after a listener is added. Does nothing here; subclasses override it, e.g. to start
+  * tracking what they observe once the first listener subscribes.
+  */
   onSubscribe() {
   }
+  /**
+  * Called after a listener is removed. Does nothing here; subclasses override it, e.g. to clean up
+  * once the last listener unsubscribes.
+  */
   onUnsubscribe() {
   }
 };
@@ -36,13 +63,10 @@ var FocusManager = class extends Subscribable {
           window.removeEventListener("visibilitychange", listener);
         };
       }
-      return;
     };
   }
   onSubscribe() {
-    if (!this.#cleanup) {
-      this.setEventListener(this.#setup);
-    }
+    if (!this.#cleanup) this.setEventListener(this.#setup);
   }
   onUnsubscribe() {
     if (!this.hasListeners()) {
@@ -50,34 +74,79 @@ var FocusManager = class extends Subscribable {
       this.#cleanup = void 0;
     }
   }
+  /**
+  * `setEventListener` can be used to set a custom event listener that will
+  * be used to determine the focus state. The provided `setup` function
+  * receives a `setFocused` callback: call it with a `boolean` to manually
+  * set the focus state, or with no arguments to re-evaluate the current
+  * focus state and notify subscribers.
+  * @param setup - Receives the `setFocused` callback, registers the event listener, and may return
+  * a cleanup function that is called when the listener is replaced or no longer needed.
+  * @example
+  * ```ts
+  * import { focusManager } from '@tanstack/query-core'
+  *
+  * focusManager.setEventListener((handleFocus) => {
+  *   const listener = () => handleFocus()
+  *   // Listen to visibilitychange
+  *   if (typeof window !== 'undefined' && window.addEventListener) {
+  *     window.addEventListener('visibilitychange', listener, false)
+  *   }
+  *
+  *   return () => {
+  *     // Be sure to unsubscribe if a new handler is set
+  *     window.removeEventListener('visibilitychange', listener)
+  *   }
+  * })
+  * ```
+  */
   setEventListener(setup) {
     this.#setup = setup;
     this.#cleanup?.();
     this.#cleanup = setup((focused) => {
-      if (typeof focused === "boolean") {
-        this.setFocused(focused);
-      } else {
-        this.onFocus();
-      }
+      if (typeof focused === "boolean") this.setFocused(focused);
+      else this.onFocus();
     });
   }
+  /**
+  * `setFocused` can be used to manually set the focus state. Set `undefined`
+  * to fall back to the default focus check.
+  * @param focused - The focus state, or `undefined` to use the default focus check.
+  * @example
+  * ```ts
+  * import { focusManager } from '@tanstack/query-core'
+  *
+  * // Set focused
+  * focusManager.setFocused(true)
+  *
+  * // Set unfocused
+  * focusManager.setFocused(false)
+  *
+  * // Fallback to the default focus check
+  * focusManager.setFocused(undefined)
+  * ```
+  */
   setFocused(focused) {
-    const changed = this.#focused !== focused;
-    if (changed) {
+    if (this.#focused !== focused) {
       this.#focused = focused;
       this.onFocus();
     }
   }
+  /**
+  * `onFocus` notifies all subscribed listeners with the current focus state.
+  */
   onFocus() {
     const isFocused = this.isFocused();
     this.listeners.forEach((listener) => {
       listener(isFocused);
     });
   }
+  /**
+  * `isFocused` can be used to get the current focus state.
+  * @returns The focus state set with `setFocused`, or otherwise whether the document is visible.
+  */
   isFocused() {
-    if (typeof this.#focused === "boolean") {
-      return this.#focused;
-    }
+    if (typeof this.#focused === "boolean") return this.#focused;
     return globalThis.document?.visibilityState !== "hidden";
   }
 };
@@ -85,60 +154,135 @@ var focusManager = new FocusManager();
 
 // node_modules/@tanstack/query-core/build/modern/timeoutManager.js
 var defaultTimeoutProvider = {
-  // We need the wrapper function syntax below instead of direct references to
-  // global setTimeout etc.
-  //
-  // BAD: `setTimeout: setTimeout`
-  // GOOD: `setTimeout: (cb, delay) => setTimeout(cb, delay)`
-  //
-  // If we use direct references here, then anything that wants to spy on or
-  // replace the global setTimeout (like tests) won't work since we'll already
-  // have a hard reference to the original implementation at the time when this
-  // file was imported.
   setTimeout: (callback, delay) => setTimeout(callback, delay),
   clearTimeout: (timeoutId) => clearTimeout(timeoutId),
   setInterval: (callback, delay) => setInterval(callback, delay),
   clearInterval: (intervalId) => clearInterval(intervalId)
 };
 var TimeoutManager = class {
-  // We cannot have TimeoutManager<T> as we must instantiate it with a concrete
-  // type at app boot; and if we leave that type, then any new timer provider
-  // would need to support the default provider's concrete timer ID, which is
-  // infeasible across environments.
-  //
-  // We settle for type safety for the TimeoutProvider type, and accept that
-  // this class is unsafe internally to allow for extension.
   #provider = defaultTimeoutProvider;
   #providerCalled = false;
+  /**
+  * `setTimeoutProvider` can be used to set a custom implementation of the
+  * `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval` functions,
+  * called a `TimeoutProvider`.
+  *
+  * This may be useful if you notice event loop performance issues with
+  * thousands of queries. A custom TimeoutProvider could also support timer
+  * delays longer than the global `setTimeout` maximum delay value of about
+  * 24 days.
+  *
+  * It is important to call `setTimeoutProvider` before creating a
+  * QueryClient or queries, so that the same provider is used consistently
+  * for all timers in the application, since different TimeoutProviders
+  * cannot cancel each others' timers.
+  * @param provider - The `TimeoutProvider` to use for all timers from now on.
+  * @example
+  * ```ts
+  * import { timeoutManager, QueryClient } from '@tanstack/query-core'
+  * import { CustomTimeoutProvider } from './CustomTimeoutProvider'
+  *
+  * timeoutManager.setTimeoutProvider(new CustomTimeoutProvider())
+  *
+  * export const queryClient = new QueryClient()
+  * ```
+  */
   setTimeoutProvider(provider) {
     if (true) {
-      if (this.#providerCalled && provider !== this.#provider) {
-        console.error(
-          `[timeoutManager]: Switching provider after calls to previous provider might result in unexpected behavior.`,
-          { previous: this.#provider, provider }
-        );
-      }
+      if (this.#providerCalled && provider !== this.#provider) console.error(`[timeoutManager]: Switching provider after calls to previous provider might result in unexpected behavior.`, {
+        previous: this.#provider,
+        provider
+      });
     }
     this.#provider = provider;
-    if (true) {
-      this.#providerCalled = false;
-    }
+    if (true) this.#providerCalled = false;
   }
+  /**
+  * `setTimeout` schedules a callback to run after approximately `delay`
+  * milliseconds, like the global `setTimeout` function. The callback can be
+  * canceled with `clearTimeout`.
+  *
+  * It returns a timer ID, which may be a number or an object that can be
+  * coerced to a number via `Symbol.toPrimitive`.
+  * @param callback - The function to call when the timeout elapses.
+  * @param delay - The time to wait before calling `callback`, in milliseconds.
+  * @returns The timer ID, to pass to {@link TimeoutManager#clearTimeout}.
+  * @example
+  * ```ts
+  * import { timeoutManager } from '@tanstack/query-core'
+  *
+  * const timeoutId = timeoutManager.setTimeout(
+  *   () => console.log('ran at:', new Date()),
+  *   1000,
+  * )
+  *
+  * const timeoutIdNumber: number = Number(timeoutId)
+  * ```
+  */
   setTimeout(callback, delay) {
-    if (true) {
-      this.#providerCalled = true;
-    }
+    if (true) this.#providerCalled = true;
     return this.#provider.setTimeout(callback, delay);
   }
+  /**
+  * `clearTimeout` cancels a timeout callback scheduled with `setTimeout`,
+  * like the global `clearTimeout` function. It should be called with a
+  * timer ID returned by `setTimeout`.
+  * @param timeoutId - The timer ID returned by `setTimeout`, or `undefined`.
+  * @example
+  * ```ts
+  * import { timeoutManager } from '@tanstack/query-core'
+  *
+  * const timeoutId = timeoutManager.setTimeout(
+  *   () => console.log('ran at:', new Date()),
+  *   1000,
+  * )
+  *
+  * timeoutManager.clearTimeout(timeoutId)
+  * ```
+  */
   clearTimeout(timeoutId) {
     this.#provider.clearTimeout(timeoutId);
   }
+  /**
+  * `setInterval` schedules a callback to be called approximately every
+  * `delay` milliseconds, like the global `setInterval` function.
+  *
+  * Like `setTimeout`, it returns a timer ID, which may be a number or an
+  * object that can be coerced to a number via `Symbol.toPrimitive`.
+  * @param callback - The function to call on every interval.
+  * @param delay - The time between calls, in milliseconds.
+  * @returns The timer ID, to pass to {@link TimeoutManager#clearInterval}.
+  * @example
+  * ```ts
+  * import { timeoutManager } from '@tanstack/query-core'
+  *
+  * const intervalId = timeoutManager.setInterval(
+  *   () => console.log('ran at:', new Date()),
+  *   1000,
+  * )
+  * ```
+  */
   setInterval(callback, delay) {
-    if (true) {
-      this.#providerCalled = true;
-    }
+    if (true) this.#providerCalled = true;
     return this.#provider.setInterval(callback, delay);
   }
+  /**
+  * `clearInterval` can be used to cancel an interval, like the global
+  * `clearInterval` function. It should be called with an interval ID
+  * returned by `setInterval`.
+  * @param intervalId - The timer ID returned by `setInterval`, or `undefined`.
+  * @example
+  * ```ts
+  * import { timeoutManager } from '@tanstack/query-core'
+  *
+  * const intervalId = timeoutManager.setInterval(
+  *   () => console.log('ran at:', new Date()),
+  *   1000,
+  * )
+  *
+  * timeoutManager.clearInterval(intervalId)
+  * ```
+  */
   clearInterval(intervalId) {
     this.#provider.clearInterval(intervalId);
   }
@@ -161,107 +305,70 @@ function isValidTimeout(value) {
 function timeUntilStale(updatedAt, staleTime) {
   return Math.max(updatedAt + (staleTime || 0) - Date.now(), 0);
 }
-function resolveStaleTime(staleTime, query) {
-  return typeof staleTime === "function" ? staleTime(query) : staleTime;
-}
-function resolveQueryBoolean(option, query) {
-  return typeof option === "function" ? option(query) : option;
+function resolveQueryValue(value, query) {
+  return typeof value === "function" ? value(query) : value;
 }
 function matchQuery(filters, query) {
-  const {
-    type = "all",
-    exact,
-    fetchStatus,
-    predicate,
-    queryKey,
-    stale
-  } = filters;
+  const { type = "all", exact, fetchStatus, predicate, queryKey, stale } = filters;
   if (queryKey) {
     if (exact) {
-      if (query.queryHash !== hashQueryKeyByOptions(queryKey, query.options)) {
-        return false;
-      }
-    } else if (!partialMatchKey(query.queryKey, queryKey)) {
-      return false;
-    }
+      if (query.queryHash !== hashQueryKeyByOptions(queryKey, query.options)) return false;
+    } else if (!partialMatchKey(query.queryKey, queryKey)) return false;
   }
   if (type !== "all") {
     const isActive = query.isActive();
-    if (type === "active" && !isActive) {
-      return false;
-    }
-    if (type === "inactive" && isActive) {
-      return false;
-    }
+    if (type === "active" && !isActive) return false;
+    if (type === "inactive" && isActive) return false;
   }
-  if (typeof stale === "boolean" && query.isStale() !== stale) {
-    return false;
-  }
-  if (fetchStatus && fetchStatus !== query.state.fetchStatus) {
-    return false;
-  }
-  if (predicate && !predicate(query)) {
-    return false;
-  }
+  if (typeof stale === "boolean" && query.isStale() !== stale) return false;
+  if (fetchStatus && fetchStatus !== query.state.fetchStatus) return false;
+  if (predicate && !predicate(query)) return false;
   return true;
 }
 function matchMutation(filters, mutation) {
   const { exact, status, predicate, mutationKey } = filters;
   if (mutationKey) {
-    if (!mutation.options.mutationKey) {
-      return false;
-    }
+    if (!mutation.options.mutationKey) return false;
     if (exact) {
-      if (hashKey(mutation.options.mutationKey) !== hashKey(mutationKey)) {
-        return false;
-      }
-    } else if (!partialMatchKey(mutation.options.mutationKey, mutationKey)) {
-      return false;
-    }
+      if (hashKey(mutation.options.mutationKey) !== hashKey(mutationKey)) return false;
+    } else if (!partialMatchKey(mutation.options.mutationKey, mutationKey)) return false;
   }
-  if (status && mutation.state.status !== status) {
-    return false;
-  }
-  if (predicate && !predicate(mutation)) {
-    return false;
-  }
+  if (status && mutation.state.status !== status) return false;
+  if (predicate && !predicate(mutation)) return false;
   return true;
 }
 function hashQueryKeyByOptions(queryKey, options) {
-  const hashFn = options?.queryKeyHashFn || hashKey;
-  return hashFn(queryKey);
+  return (options?.queryKeyHashFn || hashKey)(queryKey);
 }
 function hashKey(queryKey) {
-  return JSON.stringify(
-    queryKey,
-    (_, val) => isPlainObject(val) ? Object.keys(val).sort().reduce((result, key) => {
-      result[key] = val[key];
-      return result;
-    }, {}) : val
-  );
+  return JSON.stringify(queryKey, (_, val) => isPlainObject(val) ? Object.keys(val).sort().reduce((result, key) => {
+    result[key] = val[key];
+    return result;
+  }, {}) : val);
 }
 function partialMatchKey(a, b) {
-  if (a === b) {
-    return true;
-  }
-  if (typeof a !== typeof b) {
-    return false;
-  }
+  if (a === b) return true;
+  if (typeof a !== typeof b) return false;
   if (a && b && typeof a === "object" && typeof b === "object") {
-    return Object.keys(b).every((key) => partialMatchKey(a[key], b[key]));
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a) && Array.isArray(b)) {
+      if (b.length > a.length) return false;
+      for (let i = 0; i < b.length; i++) if (!partialMatchKey(a[i], b[i])) return false;
+      return true;
+    }
+    const bKeys = Object.keys(b);
+    for (const key of bKeys) if (!partialMatchKey(a[key], b[key])) return false;
+    return true;
   }
   return false;
 }
 var hasOwn = Object.prototype.hasOwnProperty;
 function replaceEqualDeep(a, b, depth = 0) {
-  if (a === b) {
-    return a;
-  }
+  if (a === b) return a;
   if (depth > 500) return b;
   const array = isPlainArray(a) && isPlainArray(b);
   if (!array && !(isPlainObject(a) && isPlainObject(b))) return b;
-  const aItems = array ? a : Object.keys(a);
-  const aSize = aItems.length;
+  const aSize = (array ? a : Object.keys(a)).length;
   const bItems = array ? b : Object.keys(b);
   const bSize = bItems.length;
   const copy = array ? new Array(bSize) : {};
@@ -286,37 +393,23 @@ function replaceEqualDeep(a, b, depth = 0) {
   return aSize === bSize && equalItems === aSize ? a : copy;
 }
 function shallowEqualObjects(a, b) {
-  if (!b || Object.keys(a).length !== Object.keys(b).length) {
-    return false;
-  }
-  for (const key in a) {
-    if (a[key] !== b[key]) {
-      return false;
-    }
-  }
+  if (!b || Object.keys(a).length !== Object.keys(b).length) return false;
+  for (const key of Object.keys(a)) if (!hasOwn.call(b, key) || a[key] !== b[key]) return false;
   return true;
 }
 function isPlainArray(value) {
   return Array.isArray(value) && value.length === Object.keys(value).length;
 }
 function isPlainObject(o) {
-  if (!hasObjectPrototype(o)) {
-    return false;
-  }
-  const ctor = o.constructor;
-  if (ctor === void 0) {
-    return true;
-  }
+  if (!hasObjectPrototype(o)) return false;
+  const objectPrototype = Object.getPrototypeOf(o);
+  const ctor = objectPrototype?.constructor;
+  if (ctor === void 0) return true;
+  if (typeof ctor !== "function") return false;
   const prot = ctor.prototype;
-  if (!hasObjectPrototype(prot)) {
-    return false;
-  }
-  if (!prot.hasOwnProperty("isPrototypeOf")) {
-    return false;
-  }
-  if (Object.getPrototypeOf(o) !== Object.prototype) {
-    return false;
-  }
+  if (!hasObjectPrototype(prot)) return false;
+  if (!prot.hasOwnProperty("isPrototypeOf")) return false;
+  if (objectPrototype !== Object.prototype) return false;
   return true;
 }
 function hasObjectPrototype(o) {
@@ -328,18 +421,13 @@ function sleep(timeout) {
   });
 }
 function replaceData(prevData, data, options) {
-  if (typeof options.structuralSharing === "function") {
-    return options.structuralSharing(prevData, data);
-  } else if (options.structuralSharing !== false) {
-    if (true) {
-      try {
-        return replaceEqualDeep(prevData, data);
-      } catch (error) {
-        console.error(
-          `Structural sharing requires data to be JSON serializable. To fix this, turn off structuralSharing or return JSON-serializable data from your queryFn. [${options.queryHash}]: ${error}`
-        );
-        throw error;
-      }
+  if (typeof options.structuralSharing === "function") return options.structuralSharing(prevData, data);
+  else if (options.structuralSharing !== false) {
+    if (true) try {
+      return replaceEqualDeep(prevData, data);
+    } catch (error) {
+      console.error(`Structural sharing requires data to be JSON serializable. To fix this, turn off structuralSharing or return JSON-serializable data from your queryFn. [${options.queryHash}]: ${error}`);
+      throw error;
     }
     return replaceEqualDeep(prevData, data);
   }
@@ -348,125 +436,68 @@ function replaceData(prevData, data, options) {
 function keepPreviousData(previousData) {
   return previousData;
 }
-function addToEnd(items, item, max = 0) {
-  const newItems = [...items, item];
-  return max && newItems.length > max ? newItems.slice(1) : newItems;
-}
-function addToStart(items, item, max = 0) {
-  const newItems = [item, ...items];
-  return max && newItems.length > max ? newItems.slice(0, -1) : newItems;
+function addToArray(items, item, max, prepend) {
+  const newItems = prepend ? [item, ...items] : [...items, item];
+  if (max && newItems.length > max) return prepend ? newItems.slice(0, max) : newItems.slice(-max);
+  return newItems;
 }
 var skipToken = /* @__PURE__ */ Symbol();
 function ensureQueryFn(options, fetchOptions) {
   if (true) {
-    if (options.queryFn === skipToken) {
-      console.error(
-        `Attempted to invoke queryFn when set to skipToken. This is likely a configuration error. Query hash: '${options.queryHash}'`
-      );
-    }
+    if (options.queryFn === skipToken) console.error(`Attempted to invoke queryFn when set to skipToken. This is likely a configuration error. Query hash: '${options.queryHash}'`);
   }
-  if (!options.queryFn && fetchOptions?.initialPromise) {
-    return () => fetchOptions.initialPromise;
-  }
-  if (!options.queryFn || options.queryFn === skipToken) {
-    return () => Promise.reject(new Error(`Missing queryFn: '${options.queryHash}'`));
-  }
+  if (!options.queryFn && fetchOptions?.initialPromise) return () => fetchOptions.initialPromise;
+  if (!options.queryFn || options.queryFn === skipToken) return () => Promise.reject(/* @__PURE__ */ new Error(`Missing queryFn: '${options.queryHash}'`));
   return options.queryFn;
 }
 function shouldThrowError(throwOnError, params) {
-  if (typeof throwOnError === "function") {
-    return throwOnError(...params);
-  }
+  if (typeof throwOnError === "function") return throwOnError(...params);
   return !!throwOnError;
 }
-function addConsumeAwareSignal(object, getSignal, onCancelled) {
+var fetchSignal = /* @__PURE__ */ Symbol();
+function addConsumeAwareSignal(object, getSignal, onCancelled, internalSignal) {
   let consumed = false;
   let signal;
-  Object.defineProperty(object, "signal", {
-    enumerable: true,
-    get: () => {
-      signal ??= getSignal();
-      if (consumed) {
+  Object.defineProperties(object, {
+    [fetchSignal]: { value: internalSignal },
+    signal: {
+      enumerable: true,
+      get: () => {
+        signal ??= getSignal();
+        if (consumed) return signal;
+        consumed = true;
+        if (signal.aborted) onCancelled();
+        else signal.addEventListener("abort", onCancelled, { once: true });
         return signal;
       }
-      consumed = true;
-      if (signal.aborted) {
-        onCancelled();
-      } else {
-        signal.addEventListener("abort", onCancelled, { once: true });
-      }
-      return signal;
     }
   });
   return object;
 }
 
 // node_modules/@tanstack/query-core/build/modern/environmentManager.js
-var environmentManager = /* @__PURE__ */ (() => {
-  let isServerFn = () => isServer;
-  return {
-    /**
-     * Returns whether the current runtime should be treated as a server environment.
-     */
-    isServer() {
-      return isServerFn();
-    },
-    /**
-     * Overrides the server check globally.
-     */
-    setIsServer(isServerValue) {
-      isServerFn = isServerValue;
-    }
-  };
-})();
-
-// node_modules/@tanstack/query-core/build/modern/thenable.js
-function pendingThenable() {
-  let resolve;
-  let reject;
-  const thenable = new Promise((_resolve, _reject) => {
-    resolve = _resolve;
-    reject = _reject;
-  });
-  thenable.status = "pending";
-  thenable.catch(() => {
-  });
-  function finalize(data) {
-    Object.assign(thenable, data);
-    delete thenable.resolve;
-    delete thenable.reject;
+var isServerFn = () => isServer;
+var isServer2 = () => isServerFn();
+var environmentManager = {
+  isServer: isServer2,
+  /**
+  * Overrides the server check globally.
+  * @param isServerValue - A function that returns whether the runtime should be treated as a
+  * server.
+  */
+  setIsServer(isServerValue) {
+    isServerFn = isServerValue;
   }
-  thenable.resolve = (value) => {
-    finalize({
-      status: "fulfilled",
-      value
-    });
-    resolve(value);
-  };
-  thenable.reject = (reason) => {
-    finalize({
-      status: "rejected",
-      reason
-    });
-    reject(reason);
-  };
-  return thenable;
-}
+};
+
+// node_modules/@tanstack/query-core/build/modern/hydration.js
 function tryResolveSync(promise) {
   let data;
   promise.then((result) => {
     data = result;
     return result;
-  }, noop)?.catch(noop);
-  if (data !== void 0) {
-    return { data };
-  }
-  return void 0;
-}
-
-// node_modules/@tanstack/query-core/build/modern/hydration.js
-function defaultTransformerFn(data) {
-  return data;
+  }, noop)?.catch?.(noop);
+  if (data !== void 0) return { data };
 }
 function dehydrateMutation(mutation) {
   return {
@@ -476,35 +507,25 @@ function dehydrateMutation(mutation) {
     ...mutation.meta && { meta: mutation.meta }
   };
 }
+function dehydratePromise(query, serializeData, shouldRedactErrors) {
+  const promise = query.promise?.then(serializeData).catch((error) => {
+    if (shouldRedactErrors?.(error) === false) return Promise.reject(error);
+    if (true) console.error(`A query that was dehydrated as pending ended up rejecting. [${query.queryHash}]: ${error}; The error will be redacted in production builds`);
+    return Promise.reject(/* @__PURE__ */ new Error("redacted"));
+  });
+  promise?.catch(noop);
+  return promise;
+}
 function dehydrateQuery(query, serializeData, shouldRedactErrors) {
-  const dehydratePromise = () => {
-    const promise = query.promise?.then(serializeData).catch((error) => {
-      if (!shouldRedactErrors(error)) {
-        return Promise.reject(error);
-      }
-      if (true) {
-        console.error(
-          `A query that was dehydrated as pending ended up rejecting. [${query.queryHash}]: ${error}; The error will be redacted in production builds`
-        );
-      }
-      return Promise.reject(new Error("redacted"));
-    });
-    promise?.catch(noop);
-    return promise;
-  };
   return {
     dehydratedAt: Date.now(),
     state: {
       ...query.state,
-      ...query.state.data !== void 0 && {
-        data: serializeData(query.state.data)
-      }
+      ...query.state.data !== void 0 && { data: serializeData ? serializeData(query.state.data) : query.state.data }
     },
     queryKey: query.queryKey,
     queryHash: query.queryHash,
-    ...query.state.status === "pending" && {
-      promise: dehydratePromise()
-    },
+    ...query.state.status === "pending" && { promise: dehydratePromise(query, serializeData, shouldRedactErrors) },
     ...query.meta && { meta: query.meta },
     ...query.queryType && { queryType: query.queryType }
   };
@@ -515,120 +536,152 @@ function defaultShouldDehydrateMutation(mutation) {
 function defaultShouldDehydrateQuery(query) {
   return query.state.status === "success";
 }
-function defaultShouldRedactErrors(_) {
-  return true;
-}
 function dehydrate(client, options = {}) {
   const filterMutation = options.shouldDehydrateMutation ?? client.getDefaultOptions().dehydrate?.shouldDehydrateMutation ?? defaultShouldDehydrateMutation;
-  const mutations = client.getMutationCache().getAll().flatMap(
-    (mutation) => filterMutation(mutation) ? [dehydrateMutation(mutation)] : []
-  );
+  const mutations = client.getMutationCache().getAll().flatMap((mutation) => filterMutation(mutation) ? [dehydrateMutation(mutation)] : []);
   const filterQuery = options.shouldDehydrateQuery ?? client.getDefaultOptions().dehydrate?.shouldDehydrateQuery ?? defaultShouldDehydrateQuery;
-  const shouldRedactErrors = options.shouldRedactErrors ?? client.getDefaultOptions().dehydrate?.shouldRedactErrors ?? defaultShouldRedactErrors;
-  const serializeData = options.serializeData ?? client.getDefaultOptions().dehydrate?.serializeData ?? defaultTransformerFn;
-  const queries = client.getQueryCache().getAll().flatMap(
-    (query) => filterQuery(query) ? [dehydrateQuery(query, serializeData, shouldRedactErrors)] : []
-  );
-  return { mutations, queries };
+  const shouldRedactErrors = options.shouldRedactErrors ?? client.getDefaultOptions().dehydrate?.shouldRedactErrors;
+  const serializeData = options.serializeData ?? client.getDefaultOptions().dehydrate?.serializeData;
+  return {
+    mutations,
+    queries: client.getQueryCache().getAll().flatMap((query) => filterQuery(query) ? [dehydrateQuery(query, serializeData, shouldRedactErrors)] : [])
+  };
 }
 function hydrate(client, dehydratedState, options) {
-  if (typeof dehydratedState !== "object" || dehydratedState === null) {
-    return;
-  }
   const mutationCache = client.getMutationCache();
   const queryCache = client.getQueryCache();
-  const deserializeData = options?.defaultOptions?.deserializeData ?? client.getDefaultOptions().hydrate?.deserializeData ?? defaultTransformerFn;
-  const mutations = dehydratedState.mutations || [];
-  const queries = dehydratedState.queries || [];
-  mutations.forEach(({ state, ...mutationOptions }) => {
-    mutationCache.build(
-      client,
-      {
-        ...client.getDefaultOptions().hydrate?.mutations,
-        ...options?.defaultOptions?.mutations,
-        ...mutationOptions
-      },
-      state
-    );
+  const deserializeData = options?.defaultOptions?.deserializeData ?? client.getDefaultOptions().hydrate?.deserializeData;
+  dehydratedState.mutations?.forEach(({ state, ...mutationOptions }) => {
+    mutationCache.build(client, {
+      ...client.getDefaultOptions().hydrate?.mutations,
+      ...options?.defaultOptions?.mutations,
+      ...mutationOptions
+    }, state);
   });
-  queries.forEach(
-    ({
+  dehydratedState.queries?.forEach(({ queryKey, state, queryHash, meta, promise, dehydratedAt, queryType }) => {
+    const syncData = promise ? tryResolveSync(promise) : void 0;
+    const rawData = state.data === void 0 ? syncData?.data : state.data;
+    const data = rawData === void 0 ? rawData : deserializeData ? deserializeData(rawData) : rawData;
+    let query = queryCache.get(queryHash);
+    const existingQueryIsPending = query?.state.status === "pending";
+    const existingQueryIsFetching = query?.state.fetchStatus === "fetching";
+    if (query) {
+      const hasNewerSyncData = syncData && dehydratedAt > query.state.dataUpdatedAt;
+      if (state.dataUpdatedAt > query.state.dataUpdatedAt || hasNewerSyncData) {
+        const { fetchStatus: _ignored, ...serializedState } = state;
+        query.setState({
+          ...serializedState,
+          data,
+          ...state.status === "pending" && data !== void 0 && {
+            status: "success",
+            dataUpdatedAt: dehydratedAt,
+            ...!existingQueryIsFetching && { fetchStatus: "idle" }
+          }
+        });
+      }
+    } else query = queryCache.build(client, {
+      ...client.getDefaultOptions().hydrate?.queries,
+      ...options?.defaultOptions?.queries,
       queryKey,
-      state,
       queryHash,
       meta,
-      promise,
-      dehydratedAt,
-      queryType
-    }) => {
-      const syncData = promise ? tryResolveSync(promise) : void 0;
-      const rawData = state.data === void 0 ? syncData?.data : state.data;
-      const data = rawData === void 0 ? rawData : deserializeData(rawData);
-      let query = queryCache.get(queryHash);
-      const existingQueryIsPending = query?.state.status === "pending";
-      const existingQueryIsFetching = query?.state.fetchStatus === "fetching";
-      if (query) {
-        const hasNewerSyncData = syncData && // We only need this undefined check to handle older dehydration
-        // payloads that might not have dehydratedAt
-        dehydratedAt !== void 0 && dehydratedAt > query.state.dataUpdatedAt;
-        if (state.dataUpdatedAt > query.state.dataUpdatedAt || hasNewerSyncData) {
-          const { fetchStatus: _ignored, ...serializedState } = state;
-          query.setState({
-            ...serializedState,
-            data,
-            // If the query was pending at the moment of dehydration, but resolved to have data
-            // before hydration, we can assume the query should be hydrated as successful.
-            //
-            // Since you can opt into dehydrating failed queries, and those can have data from
-            // previous successful fetches, we make sure we only do this for pending queries.
-            ...state.status === "pending" && data !== void 0 && {
-              status: "success",
-              dataUpdatedAt: dehydratedAt ?? Date.now(),
-              // Preserve existing fetchStatus if the existing query is actively fetching.
-              ...!existingQueryIsFetching && {
-                fetchStatus: "idle"
-              }
-            }
-          });
-        }
+      _type: queryType
+    }, {
+      ...state,
+      data,
+      fetchStatus: "idle",
+      status: state.status === "pending" && data !== void 0 ? "success" : state.status,
+      ...state.status === "pending" && data !== void 0 && { dataUpdatedAt: dehydratedAt }
+    });
+    if (promise && !syncData && !existingQueryIsPending && !existingQueryIsFetching && dehydratedAt > query.state.dataUpdatedAt) query.fetch(void 0, { initialPromise: Promise.resolve(promise).then(deserializeData) }).catch(noop);
+  });
+}
+
+// node_modules/@tanstack/query-core/build/modern/infiniteQueryBehavior.js
+function infiniteQueryBehavior(pages) {
+  return { onFetch: (context, query) => {
+    const options = context.options;
+    const direction = context.fetchOptions?.meta?.fetchMore?.direction;
+    const oldPages = context.state.data?.pages || [];
+    const oldPageParams = context.state.data?.pageParams || [];
+    let result = {
+      pages: [],
+      pageParams: []
+    };
+    let currentPage = 0;
+    const fetchFn = async () => {
+      let cancelled = false;
+      const signalContext = context;
+      const addSignalProperty = (object) => {
+        addConsumeAwareSignal(object, () => context.signal, () => cancelled = true, signalContext[fetchSignal]);
+      };
+      const queryFn = ensureQueryFn(context.options, context.fetchOptions);
+      const fetchPage = async (data, param, previous) => {
+        if (cancelled) return Promise.reject(context.signal.reason);
+        if (param == null && data.pages.length) return Promise.resolve(data);
+        const createQueryFnContext = () => {
+          const queryFnContext2 = {
+            client: context.client,
+            queryKey: context.queryKey,
+            pageParam: param,
+            direction: previous ? "backward" : "forward",
+            meta: context.options.meta
+          };
+          addSignalProperty(queryFnContext2);
+          return queryFnContext2;
+        };
+        const queryFnContext = createQueryFnContext();
+        const page = await queryFn(queryFnContext);
+        const { maxPages } = context.options;
+        return {
+          pages: addToArray(data.pages, page, maxPages, previous),
+          pageParams: addToArray(data.pageParams, param, maxPages, previous)
+        };
+      };
+      if (direction && oldPages.length) {
+        const previous = direction === "backward";
+        const pageParamFn = previous ? getPreviousPageParam : getNextPageParam;
+        const oldData = {
+          pages: oldPages,
+          pageParams: oldPageParams
+        };
+        result = await fetchPage(oldData, pageParamFn(options, oldData), previous);
       } else {
-        query = queryCache.build(
-          client,
-          {
-            ...client.getDefaultOptions().hydrate?.queries,
-            ...options?.defaultOptions?.queries,
-            queryKey,
-            queryHash,
-            meta,
-            _type: queryType
-          },
-          // Reset fetch status to idle to avoid
-          // query being stuck in fetching state upon hydration
-          {
-            ...state,
-            data,
-            fetchStatus: "idle",
-            // Like above, if the query was pending at the moment of dehydration but has data,
-            // we can assume it should be hydrated as successful.
-            status: state.status === "pending" && data !== void 0 ? "success" : state.status,
-            ...state.status === "pending" && data !== void 0 && {
-              dataUpdatedAt: dehydratedAt ?? Date.now()
-            }
-          }
-        );
+        const remainingPages = pages ?? oldPages.length;
+        do {
+          const param = currentPage === 0 ? oldPageParams[0] === void 0 ? options.initialPageParam : oldPageParams[0] : getNextPageParam(options, result);
+          if (currentPage > 0 && param == null) break;
+          result = await fetchPage(result, param);
+          currentPage++;
+        } while (currentPage < remainingPages);
       }
-      if (promise && // If the data was synchronously available, there is no need to set up
-      // a retryer and thus no reason to call fetch
-      !syncData && !existingQueryIsPending && !existingQueryIsFetching && // Only hydrate if dehydration is newer than any existing data,
-      // this is always true for new queries
-      (dehydratedAt === void 0 || dehydratedAt > query.state.dataUpdatedAt)) {
-        query.fetch(void 0, {
-          // RSC transformed promises are not thenable
-          initialPromise: Promise.resolve(promise).then(deserializeData)
-        }).catch(noop);
-      }
-    }
-  );
+      return result;
+    };
+    if (context.options.persister) context.fetchFn = () => {
+      return context.options.persister?.(fetchFn, {
+        client: context.client,
+        queryKey: context.queryKey,
+        meta: context.options.meta,
+        signal: context.signal
+      }, query);
+    };
+    else context.fetchFn = fetchFn;
+  } };
+}
+function getNextPageParam(options, { pages, pageParams }) {
+  const lastIndex = pages.length - 1;
+  return pages.length > 0 ? options.getNextPageParam(pages[lastIndex], pages, pageParams[lastIndex], pageParams) : void 0;
+}
+function getPreviousPageParam(options, { pages, pageParams }) {
+  return pages.length > 0 ? options.getPreviousPageParam?.(pages[0], pages, pageParams[0], pageParams) : void 0;
+}
+function hasNextPage(options, data) {
+  if (!data) return false;
+  return getNextPageParam(options, data) != null;
+}
+function hasPreviousPage(options, data) {
+  if (!data || !options.getPreviousPageParam) return false;
+  return getPreviousPageParam(options, data) != null;
 }
 
 // node_modules/@tanstack/query-core/build/modern/notifyManager.js
@@ -644,28 +697,31 @@ function createNotifyManager() {
   };
   let scheduleFn = defaultScheduler;
   const schedule = (callback) => {
-    if (transactions) {
-      queue.push(callback);
-    } else {
-      scheduleFn(() => {
-        notifyFn(callback);
-      });
-    }
+    if (transactions) queue.push(callback);
+    else scheduleFn(() => {
+      notifyFn(callback);
+    });
   };
   const flush = () => {
     const originalQueue = queue;
     queue = [];
-    if (originalQueue.length) {
-      scheduleFn(() => {
-        batchNotifyFn(() => {
-          originalQueue.forEach((callback) => {
-            notifyFn(callback);
-          });
+    if (originalQueue.length) scheduleFn(() => {
+      batchNotifyFn(() => {
+        originalQueue.forEach((callback) => {
+          notifyFn(callback);
         });
       });
-    }
+    });
   };
   return {
+    /**
+    * Batches all updates scheduled inside the passed callback.
+    * This is mainly used internally to optimize query client updating.
+    * Batches can be nested; the queue is only flushed once the outermost `batch` call finishes.
+    * The return value of `callback` is passed through.
+    * @param callback - The function to run in the batch.
+    * @returns The return value of `callback`.
+    */
     batch: (callback) => {
       let result;
       transactions++;
@@ -673,15 +729,15 @@ function createNotifyManager() {
         result = callback();
       } finally {
         transactions--;
-        if (!transactions) {
-          flush();
-        }
+        if (!transactions) flush();
       }
       return result;
     },
     /**
-     * All calls to the wrapped function will be batched.
-     */
+    * All calls to the wrapped function will be batched.
+    * @param callback - The function to wrap.
+    * @returns A function that schedules a call to `callback` with the given arguments.
+    */
     batchCalls: (callback) => {
       return (...args) => {
         schedule(() => {
@@ -689,27 +745,117 @@ function createNotifyManager() {
         });
       };
     },
+    /**
+    * Schedules a function to be run on the next batch.
+    * By default, the batch is run with a `setTimeout`, but this can be configured via `setScheduler`.
+    */
     schedule,
     /**
-     * Use this method to set a custom notify function.
-     * This can be used to for example wrap notifications with `React.act` while running tests.
-     */
+    * Use this method to set a custom notify function.
+    * This can be used to for example wrap notifications with `React.act` while running tests.
+    * @param fn - Receives each notification callback and must call it.
+    */
     setNotifyFunction: (fn) => {
       notifyFn = fn;
     },
     /**
-     * Use this method to set a custom function to batch notifications together into a single tick.
-     * By default React Query will use the batch function provided by ReactDOM or React Native.
-     */
+    * Use this method to set a custom function to batch notifications together into a single tick.
+    * Framework adapters use this to plug in their own batching primitive, so that a single query
+    * update only triggers one re-render instead of one per subscriber.
+    * @param fn - Receives a function that runs a batch of notifications and must call it.
+    * @example
+    * ```ts
+    * import { notifyManager } from '@tanstack/query-core'
+    * import { batch } from 'solid-js'
+    *
+    * notifyManager.setBatchNotifyFunction(batch)
+    * ```
+    */
     setBatchNotifyFunction: (fn) => {
       batchNotifyFn = fn;
     },
+    /**
+    * Configures a custom callback that schedules when the next batch runs.
+    * The default behavior is `setTimeout(callback, 0)`.
+    * @param fn - Receives a callback that runs the next batch, and schedules it.
+    * @example
+    * ```ts
+    * import { notifyManager } from '@tanstack/query-core'
+    *
+    * // Schedule batches in the next microtask
+    * notifyManager.setScheduler(queueMicrotask)
+    *
+    * // Schedule batches before the next frame is rendered
+    * notifyManager.setScheduler(requestAnimationFrame)
+    *
+    * // Schedule batches some time in the future
+    * notifyManager.setScheduler((cb) => setTimeout(cb, 10))
+    * ```
+    */
     setScheduler: (fn) => {
       scheduleFn = fn;
     }
   };
 }
 var notifyManager = createNotifyManager();
+function subscribeToSnapshot(subscribe, onStoreChange) {
+  let queued = false;
+  let active = true;
+  const notify = notifyManager.batchCalls(() => {
+    queued = false;
+    if (active) onStoreChange();
+  });
+  const unsubscribe = subscribe(() => {
+    if (!queued) {
+      queued = true;
+      notify();
+    }
+  });
+  return () => {
+    active = false;
+    unsubscribe();
+  };
+}
+
+// node_modules/@tanstack/query-core/build/modern/removable.js
+var Removable = class {
+  #gcTimeout;
+  /**
+  * Clears the pending garbage collection timeout, so the entry is no longer scheduled for removal.
+  * A subclass may override this to release what it holds on to as well — `Query` also cancels any
+  * in-flight fetch.
+  */
+  destroy() {
+    this.clearGcTimeout();
+  }
+  /**
+  * Schedules the entry to be removed from its cache after `gcTime`, replacing any timeout scheduled
+  * before. Nothing is scheduled if `gcTime` is `Infinity`.
+  */
+  scheduleGc() {
+    this.clearGcTimeout();
+    if (isValidTimeout(this.gcTime)) this.#gcTimeout = timeoutManager.setTimeout(() => {
+      this.optionalRemove();
+    }, this.gcTime);
+  }
+  /**
+  * Updates `gcTime`, keeping the longest one seen so far. Without a value, it defaults to 5 minutes
+  * on the client and `Infinity` on the server.
+  * @param newGcTime - The `gcTime` from the latest options, if any.
+  */
+  updateGcTime(newGcTime) {
+    this.gcTime = Math.max(this.gcTime || 0, newGcTime ?? (isServer2() ? Infinity : 3e5));
+  }
+  /**
+  * Cancels the scheduled removal, if there is one.
+  */
+  clearGcTimeout() {
+    if (this.#gcTimeout !== void 0) {
+      timeoutManager.clearTimeout(this.#gcTimeout);
+      this.#gcTimeout = void 0;
+    }
+  }
+};
 
 // node_modules/@tanstack/query-core/build/modern/onlineManager.js
 var OnlineManager = class extends Subscribable {
@@ -729,13 +875,10 @@ var OnlineManager = class extends Subscribable {
           window.removeEventListener("offline", offlineListener);
         };
       }
-      return;
     };
   }
   onSubscribe() {
-    if (!this.#cleanup) {
-      this.setEventListener(this.#setup);
-    }
+    if (!this.#cleanup) this.setEventListener(this.#setup);
   }
   onUnsubscribe() {
     if (!this.hasListeners()) {
@@ -743,20 +886,56 @@ var OnlineManager = class extends Subscribable {
       this.#cleanup = void 0;
     }
   }
+  /**
+  * `setEventListener` can be used to set a custom event listener that will
+  * be used to determine the online state. The provided `setup` function
+  * receives a `setOnline` callback that should be called with a `boolean`
+  * whenever the online state changes.
+  * @param setup - Receives the `setOnline` callback, registers the event listener, and may return
+  * a cleanup function that is called when the listener is replaced or no longer needed.
+  * @example
+  * ```ts
+  * import NetInfo from '@react-native-community/netinfo'
+  * import { onlineManager } from '@tanstack/query-core'
+  *
+  * onlineManager.setEventListener((setOnline) => {
+  *   return NetInfo.addEventListener((state) => {
+  *     setOnline(!!state.isConnected)
+  *   })
+  * })
+  * ```
+  */
   setEventListener(setup) {
     this.#setup = setup;
     this.#cleanup?.();
     this.#cleanup = setup(this.setOnline.bind(this));
   }
+  /**
+  * `setOnline` can be used to manually set the online state.
+  * @param online - The online state.
+  * @example
+  * ```ts
+  * import { onlineManager } from '@tanstack/query-core'
+  *
+  * // Set to online
+  * onlineManager.setOnline(true)
+  *
+  * // Set to offline
+  * onlineManager.setOnline(false)
+  * ```
+  */
   setOnline(online) {
-    const changed = this.#online !== online;
-    if (changed) {
+    if (this.#online !== online) {
       this.#online = online;
       this.listeners.forEach((listener) => {
         listener(online);
       });
     }
   }
+  /**
+  * `isOnline` can be used to get the current online state.
+  * @returns `true` if online.
+  */
   isOnline() {
     return this.#online;
   }
@@ -784,8 +963,15 @@ function createRetryer(config) {
   let isRetryCancelled = false;
   let failureCount = 0;
   let continueFn;
-  const thenable = pendingThenable();
-  const isResolved = () => thenable.status !== "pending";
+  let status = "pending";
+  let promiseResolve;
+  let promiseReject;
+  const promise = new Promise((resolve2, reject2) => {
+    promiseResolve = resolve2;
+    promiseReject = reject2;
+  });
+  promise.catch(noop);
+  const isResolved = () => status !== "pending";
   const cancel = (cancelOptions) => {
     if (!isResolved()) {
       const error = new CancelledError(cancelOptions);
@@ -804,34 +990,30 @@ function createRetryer(config) {
   const resolve = (value) => {
     if (!isResolved()) {
       continueFn?.();
-      thenable.resolve(value);
+      status = "resolved";
+      promiseResolve(value);
     }
   };
   const reject = (value) => {
     if (!isResolved()) {
       continueFn?.();
-      thenable.reject(value);
+      status = "rejected";
+      promiseReject(value);
     }
   };
-  const pause = () => {
+  const pause = (canResume) => {
     return new Promise((continueResolve) => {
       continueFn = (value) => {
-        if (isResolved() || canContinue()) {
-          continueResolve(value);
-        }
+        if (isResolved() || canResume()) continueResolve(value);
       };
       config.onPause?.();
     }).then(() => {
       continueFn = void 0;
-      if (!isResolved()) {
-        config.onContinue?.();
-      }
+      if (!isResolved()) config.onContinue?.();
     });
   };
   const run = () => {
-    if (isResolved()) {
-      return;
-    }
+    if (isResolved()) return;
     let promiseOrValue;
     const initialPromise = failureCount === 0 ? config.initialPromise : void 0;
     try {
@@ -840,10 +1022,8 @@ function createRetryer(config) {
       promiseOrValue = Promise.reject(error);
     }
     Promise.resolve(promiseOrValue).then(resolve).catch((error) => {
-      if (isResolved()) {
-        return;
-      }
-      const retry = config.retry ?? (environmentManager.isServer() ? 0 : 3);
+      if (isResolved()) return;
+      const retry = config.retry ?? (isServer2() ? 0 : 3);
       const retryDelay = config.retryDelay ?? defaultRetryDelay;
       const delay = typeof retryDelay === "function" ? retryDelay(failureCount, error) : retryDelay;
       const shouldRetry = retry === true || typeof retry === "number" && failureCount < retry || typeof retry === "function" && retry(failureCount, error);
@@ -854,173 +1034,30 @@ function createRetryer(config) {
       failureCount++;
       config.onFail?.(failureCount, error);
       sleep(delay).then(() => {
-        return canContinue() ? void 0 : pause();
+        return isResolved() || canContinue() ? void 0 : pause(canContinue);
       }).then(() => {
-        if (isRetryCancelled) {
-          reject(error);
-        } else {
-          run();
-        }
+        if (isRetryCancelled) reject(error);
+        else run();
       });
     });
   };
   return {
-    promise: thenable,
-    status: () => thenable.status,
+    promise,
+    status: () => status,
     cancel,
     continue: () => {
       continueFn?.();
-      return thenable;
+      return promise;
     },
     cancelRetry,
     continueRetry,
     canStart,
     start: () => {
-      if (canStart()) {
-        run();
-      } else {
-        pause().then(run);
-      }
-      return thenable;
+      if (canStart()) run();
+      else pause(canStart).then(run);
+      return promise;
     }
   };
-}
-
-// node_modules/@tanstack/query-core/build/modern/removable.js
-var Removable = class {
-  #gcTimeout;
-  destroy() {
-    this.clearGcTimeout();
-  }
-  scheduleGc() {
-    this.clearGcTimeout();
-    if (isValidTimeout(this.gcTime)) {
-      this.#gcTimeout = timeoutManager.setTimeout(() => {
-        this.optionalRemove();
-      }, this.gcTime);
-    }
-  }
-  updateGcTime(newGcTime) {
-    this.gcTime = Math.max(
-      this.gcTime || 0,
-      newGcTime ?? (environmentManager.isServer() ? Infinity : 5 * 60 * 1e3)
-    );
-  }
-  clearGcTimeout() {
-    if (this.#gcTimeout !== void 0) {
-      timeoutManager.clearTimeout(this.#gcTimeout);
-      this.#gcTimeout = void 0;
-    }
-  }
-};
-
-// node_modules/@tanstack/query-core/build/modern/infiniteQueryBehavior.js
-function infiniteQueryBehavior(pages) {
-  return {
-    onFetch: (context, query) => {
-      const options = context.options;
-      const direction = context.fetchOptions?.meta?.fetchMore?.direction;
-      const oldPages = context.state.data?.pages || [];
-      const oldPageParams = context.state.data?.pageParams || [];
-      let result = { pages: [], pageParams: [] };
-      let currentPage = 0;
-      const fetchFn = async () => {
-        let cancelled = false;
-        const addSignalProperty = (object) => {
-          addConsumeAwareSignal(
-            object,
-            () => context.signal,
-            () => cancelled = true
-          );
-        };
-        const queryFn = ensureQueryFn(context.options, context.fetchOptions);
-        const fetchPage = async (data, param, previous) => {
-          if (cancelled) {
-            return Promise.reject(context.signal.reason);
-          }
-          if (param == null && data.pages.length) {
-            return Promise.resolve(data);
-          }
-          const createQueryFnContext = () => {
-            const queryFnContext2 = {
-              client: context.client,
-              queryKey: context.queryKey,
-              pageParam: param,
-              direction: previous ? "backward" : "forward",
-              meta: context.options.meta
-            };
-            addSignalProperty(queryFnContext2);
-            return queryFnContext2;
-          };
-          const queryFnContext = createQueryFnContext();
-          const page = await queryFn(queryFnContext);
-          const { maxPages } = context.options;
-          const addTo = previous ? addToStart : addToEnd;
-          return {
-            pages: addTo(data.pages, page, maxPages),
-            pageParams: addTo(data.pageParams, param, maxPages)
-          };
-        };
-        if (direction && oldPages.length) {
-          const previous = direction === "backward";
-          const pageParamFn = previous ? getPreviousPageParam : getNextPageParam;
-          const oldData = {
-            pages: oldPages,
-            pageParams: oldPageParams
-          };
-          const param = pageParamFn(options, oldData);
-          result = await fetchPage(oldData, param, previous);
-        } else {
-          const remainingPages = pages ?? oldPages.length;
-          do {
-            const param = currentPage === 0 ? oldPageParams[0] ?? options.initialPageParam : getNextPageParam(options, result);
-            if (currentPage > 0 && param == null) {
-              break;
-            }
-            result = await fetchPage(result, param);
-            currentPage++;
-          } while (currentPage < remainingPages);
-        }
-        return result;
-      };
-      if (context.options.persister) {
-        context.fetchFn = () => {
-          return context.options.persister?.(
-            fetchFn,
-            {
-              client: context.client,
-              queryKey: context.queryKey,
-              meta: context.options.meta,
-              signal: context.signal
-            },
-            query
-          );
-        };
-      } else {
-        context.fetchFn = fetchFn;
-      }
-    }
-  };
-}
-function getNextPageParam(options, { pages, pageParams }) {
-  const lastIndex = pages.length - 1;
-  return pages.length > 0 ? options.getNextPageParam(
-    pages[lastIndex],
-    pages,
-    pageParams[lastIndex],
-    pageParams
-  ) : void 0;
-}
-function getPreviousPageParam(options, { pages, pageParams }) {
-  return pages.length > 0 ? options.getPreviousPageParam?.(pages[0], pages, pageParams[0], pageParams) : void 0;
-}
-function hasNextPage(options, data) {
-  if (!data) return false;
-  return getNextPageParam(options, data) != null;
-}
-function hasPreviousPage(options, data) {
-  if (!data || !options.getPreviousPageParam) return false;
-  return getPreviousPageParam(options, data) != null;
 }
 
 // node_modules/@tanstack/query-core/build/modern/query.js
@@ -1031,6 +1068,7 @@ var Query = class extends Removable {
   #cache;
   #client;
   #retryer;
+  #fetchPromise;
   #defaultOptions;
   #abortSignalConsumed;
   constructor(config) {
@@ -1047,36 +1085,61 @@ var Query = class extends Removable {
     this.state = config.state ?? this.#initialState;
     this.scheduleGc();
   }
+  /**
+  * The `meta` object passed in the query's options, if any.
+  * @returns The query's `meta`, or `undefined` if none was set.
+  */
   get meta() {
     return this.options.meta;
   }
+  /**
+  * `'infinite'` for an infinite query, otherwise `undefined`.
+  * @internal
+  * @returns The type of the query, set from the `_type` option (e.g. `'infinite'`).
+  */
   get queryType() {
     return this.#queryType;
   }
+  /**
+  * The promise for the currently in-flight fetch, if the query is fetching.
+  * `undefined` when the query is not fetching.
+  * @returns The promise of the in-flight fetch, or `undefined`.
+  */
   get promise() {
     return this.#retryer?.promise;
   }
+  /**
+  * Replaces the query's options and applies their `gcTime`. If the query has no data yet, it gets
+  * the `initialData` from the new options, if any.
+  * @internal
+  * @param options - The new query options, merged on top of the query's default options.
+  */
   setOptions(options) {
-    this.options = { ...this.#defaultOptions, ...options };
-    if (options?._type) {
-      this.#queryType = options._type;
-    }
+    this.options = {
+      ...this.#defaultOptions,
+      ...options
+    };
+    if (options?._type) this.#queryType = options._type;
     this.updateGcTime(this.options.gcTime);
     if (this.state && this.state.data === void 0) {
       const defaultState = getDefaultState(this.options);
       if (defaultState.data !== void 0) {
-        this.setState(
-          successState(defaultState.data, defaultState.dataUpdatedAt)
-        );
+        this.setState(successState(defaultState.data, defaultState.dataUpdatedAt));
         this.#initialState = defaultState;
       }
     }
   }
   optionalRemove() {
-    if (!this.observers.length && this.state.fetchStatus === "idle") {
-      this.#cache.remove(this);
-    }
+    if (!this.observers.length && this.state.fetchStatus === "idle") this.#cache.remove(this);
   }
+  /**
+  * Writes new data to the query and marks it as successfully fetched.
+  * @internal
+  * @param newData - The data to write. Structural sharing with the current data is applied.
+  * @param options - Set `updatedAt` to override the timestamp, and `manual` to mark the write as
+  * manual (e.g. from `queryClient.setQueryData`).
+  * @returns The data that was written.
+  */
   setData(newData, options) {
     const data = replaceData(this.state.data, newData, this.options);
     this.#dispatch({
@@ -1087,146 +1150,274 @@ var Query = class extends Removable {
     });
     return data;
   }
+  /**
+  * Merges the given partial state directly into this query's state, notifying observers. Used
+  * by persistence and broadcast plugins to restore a state snapshot, and by devtools to let a
+  * user manually trigger a loading/error state or edit the cached data.
+  * @param state - The partial state to merge into the query's state.
+  */
   setState(state) {
-    this.#dispatch({ type: "setState", state });
+    this.#dispatch({
+      type: "setState",
+      state
+    });
   }
+  /**
+  * Cancels the query's currently in-flight fetch, if any.
+  * - Returns a promise that resolves once the cancellation has settled.
+  * - If no fetch is in progress, resolves immediately.
+  * @param options - Set `revert` to restore the state from before the fetch started, and `silent`
+  * to suppress the cancellation error when a new fetch replaces the cancelled one.
+  * @returns A promise that resolves once the cancellation has settled.
+  * @example
+  * ```ts
+  * await query.cancel()
+  * ```
+  */
   cancel(options) {
     const promise = this.#retryer?.promise;
     this.#retryer?.cancel(options);
     return promise ? promise.then(noop).catch(noop) : Promise.resolve();
   }
+  /**
+  * Silently cancels any in-flight fetch, then clears the query's garbage
+  * collection timeout. Called by `QueryCache` when the query is removed from
+  * the cache.
+  * @see {@link Query#cancel}
+  */
   destroy() {
-    super.destroy();
     this.cancel({ silent: true });
+    super.destroy();
   }
+  /**
+  * The state the query was created with.
+  * @internal
+  * @returns The state the query had when it was first created, used by {@link Query#reset}.
+  */
   get resetState() {
     return this.#initialState;
   }
+  /**
+  * Resets the query back to its initial state (the state it had when it was
+  * first created, e.g. any `initialData`), destroying it first to cancel any
+  * in-flight fetch.
+  */
   reset() {
     this.destroy();
     this.setState(this.resetState);
   }
+  /**
+  * Returns `true` if the query has at least one observer for which `enabled`
+  * does not resolve to `false`.
+  * @returns `true` if the query has an enabled observer.
+  */
   isActive() {
-    return this.observers.some(
-      (observer) => resolveQueryBoolean(observer.options.enabled, this) !== false
-    );
+    return this.observers.some((observer) => resolveQueryValue(observer.options.enabled, this) !== false);
   }
+  /**
+  * Returns `true` if the query is disabled, meaning it will not fetch
+  * automatically.
+  * - If the query has observers, it is disabled when none of them are active
+  *   (see `isActive`).
+  * - If the query has no observers, it is disabled when its `queryFn` is
+  *   `skipToken` or it has never been fetched.
+  * @returns `true` if the query is disabled.
+  */
   isDisabled() {
-    if (this.getObserversCount() > 0) {
-      return !this.isActive();
-    }
+    if (this.getObserversCount() > 0) return !this.isActive();
     return this.options.queryFn === skipToken || !this.isFetched();
   }
+  /**
+  * Returns `true` if the query has been fetched, i.e. it has resolved with
+  * either data or an error at least once.
+  * @returns `true` if the query has been fetched.
+  */
   isFetched() {
     return this.state.dataUpdateCount + this.state.errorUpdateCount > 0;
   }
+  /**
+  * Returns `true` if the query has data and at least one observer configured with
+  * `staleTime: 'static'`, meaning it is treated as never stale.
+  * @returns `true` if the query is static.
+  */
   isStatic() {
-    if (this.getObserversCount() > 0) {
-      return this.observers.some(
-        (observer) => resolveStaleTime(observer.options.staleTime, this) === "static"
-      );
-    }
+    if (this.state.data === void 0) return false;
+    if (this.getObserversCount() > 0) return this.observers.some((observer) => resolveQueryValue(observer.options.staleTime, this) === "static");
     return false;
   }
+  /**
+  * Returns `true` if the query is stale.
+  * - If the query has observers, defers to whether any observer's current
+  *   result reports `isStale` (which accounts for each observer's own
+  *   `staleTime` and `enabled` state).
+  * - If the query has no observers, it is considered stale when it has no
+  *   data or has been invalidated.
+  * @returns `true` if the query is stale.
+  * @see {@link Query#isStaleByTime}
+  * @example
+  * ```ts
+  * if (query.isStale()) {
+  *   // refetch or otherwise treat the cached data as outdated
+  * }
+  * ```
+  */
   isStale() {
-    if (this.getObserversCount() > 0) {
-      return this.observers.some(
-        (observer) => observer.getCurrentResult().isStale
-      );
-    }
+    if (this.getObserversCount() > 0) return this.observers.some((observer) => observer.getCurrentResult().isStale);
     return this.state.data === void 0 || this.state.isInvalidated;
   }
+  /**
+  * Returns `true` if the query's data is stale relative to the given
+  * `staleTime` (defaults to `0`).
+  * - A query with no data is always stale.
+  * - `staleTime: 'static'` is never stale.
+  * - An invalidated query is always stale.
+  * - Otherwise, staleness is based on elapsed time since `dataUpdatedAt`.
+  * @param staleTime - The time, in milliseconds, after which data is considered stale, or
+  * `'static'` to never treat existing data as stale. A query without data is stale either way.
+  * @returns `true` if the query's data is stale.
+  * @see {@link Query#isStale}
+  * @example
+  * ```ts
+  * const isStale = query.isStaleByTime(60 * 1000)
+  * ```
+  */
   isStaleByTime(staleTime = 0) {
-    if (this.state.data === void 0) {
-      return true;
-    }
-    if (staleTime === "static") {
-      return false;
-    }
-    if (this.state.isInvalidated) {
-      return true;
-    }
+    if (this.state.data === void 0) return true;
+    if (staleTime === "static") return false;
+    if (this.state.isInvalidated) return true;
     return !timeUntilStale(this.state.dataUpdatedAt, staleTime);
   }
+  /**
+  * Refetches the query when the window regains focus, if an observer wants that, and continues a
+  * paused fetch.
+  * @internal
+  */
   onFocus() {
-    const observer = this.observers.find((x) => x.shouldFetchOnWindowFocus());
-    observer?.refetch({ cancelRefetch: false });
+    this.observers.find((x) => x.shouldFetchOnWindowFocus())?.refetch({ cancelRefetch: false });
     this.#retryer?.continue();
   }
+  /**
+  * Refetches the query when the app reconnects, if an observer wants that, and continues a paused
+  * fetch.
+  * @internal
+  */
   onOnline() {
-    const observer = this.observers.find((x) => x.shouldFetchOnReconnect());
-    observer?.refetch({ cancelRefetch: false });
+    this.observers.find((x) => x.shouldFetchOnReconnect())?.refetch({ cancelRefetch: false });
     this.#retryer?.continue();
   }
+  /**
+  * Subscribes an observer to the query and stops its garbage collection.
+  * @internal
+  * @param observer - The observer to add. Adding an observer that is already subscribed does
+  * nothing.
+  */
   addObserver(observer) {
     if (!this.observers.includes(observer)) {
       this.observers.push(observer);
       this.clearGcTimeout();
-      this.#cache.notify({ type: "observerAdded", query: this, observer });
+      this.#cache.notify({
+        type: "observerAdded",
+        query: this,
+        observer
+      });
     }
   }
+  /**
+  * Unsubscribes an observer from the query.
+  * @internal
+  * @param observer - The observer to remove. When the last observer is removed, the in-flight
+  * fetch is cancelled if its abort signal was consumed (otherwise only its retries are stopped),
+  * and garbage collection is scheduled if the query is still in the cache.
+  */
   removeObserver(observer) {
-    if (this.observers.includes(observer)) {
-      this.observers = this.observers.filter((x) => x !== observer);
+    const index = this.observers.indexOf(observer);
+    if (index !== -1) {
+      this.observers.splice(index, 1);
       if (!this.observers.length) {
         if (this.#retryer) {
-          if (this.#abortSignalConsumed || this.#isInitialPausedFetch()) {
-            this.#retryer.cancel({ revert: true });
-          } else {
-            this.#retryer.cancelRetry();
-          }
+          if (this.#abortSignalConsumed || this.state.fetchStatus === "paused" && this.state.status === "pending") this.#retryer.cancel({ revert: true });
+          else this.#retryer.cancelRetry();
         }
-        this.scheduleGc();
+        this.#scheduleGcIfCached();
       }
-      this.#cache.notify({ type: "observerRemoved", query: this, observer });
+      this.#cache.notify({
+        type: "observerRemoved",
+        query: this,
+        observer
+      });
     }
   }
+  /**
+  * Returns the number of observers currently subscribed to this query.
+  * @returns The number of observers.
+  * @example
+  * ```ts
+  * if (query.getObserversCount() === 0) {
+  *   // no component is currently watching this query
+  * }
+  * ```
+  */
   getObserversCount() {
     return this.observers.length;
   }
-  #isInitialPausedFetch() {
-    return this.state.fetchStatus === "paused" && this.state.status === "pending";
-  }
+  /**
+  * Marks the query as invalidated, unless it is already invalidated. This
+  * updates `state.isInvalidated` and notifies observers, but does not by
+  * itself trigger a refetch.
+  * @example
+  * ```ts
+  * query.invalidate()
+  * ```
+  */
   invalidate() {
-    if (!this.state.isInvalidated) {
-      this.#dispatch({ type: "invalidate" });
-    }
+    if (!this.state.isInvalidated) this.#dispatch({ type: "invalidate" });
   }
+  /**
+  * Fetches the query, i.e. runs its `queryFn` (through any configured
+  * retryer/behavior) and updates the query's state with the result.
+  * - If a fetch is already in flight, returns its promise instead of
+  *   starting a new one, unless `fetchOptions.cancelRefetch` is set and the
+  *   query already has data, in which case the current fetch is silently
+  *   cancelled first.
+  * - If `options` is passed, it replaces the query's current options
+  *   before fetching.
+  * @param options - Query options that replace the query's current options before fetching. They
+  * are not applied when an in-flight fetch is reused.
+  * @param fetchOptions - Set `cancelRefetch` to cancel an in-flight fetch first (only if the query
+  * already has data), and `meta` to pass extra information to the query's behavior.
+  * @returns A promise that resolves with the fetched data, or rejects with the fetch error. If the
+  * fetch is cancelled with `revert` while the query has data, it resolves with the restored data
+  * instead.
+  */
   async fetch(options, fetchOptions) {
-    if (this.state.fetchStatus !== "idle" && // If the promise in the retryer is already rejected, we have to definitely
-    // re-start the fetch; there is a chance that the query is still in a
-    // pending state when that happens
-    this.#retryer?.status() !== "rejected") {
-      if (this.state.data !== void 0 && fetchOptions?.cancelRefetch) {
-        this.cancel({ silent: true });
-      } else if (this.#retryer) {
+    if (this.state.fetchStatus !== "idle" && this.#retryer?.status() !== "rejected") {
+      if (this.state.data !== void 0 && fetchOptions?.cancelRefetch) this.cancel({ silent: true });
+      else if (this.#retryer && this.#fetchPromise) {
         this.#retryer.continueRetry();
-        return this.#retryer.promise;
+        return this.#fetchPromise;
       }
     }
-    if (options) {
-      this.setOptions(options);
-    }
+    if (options) this.setOptions(options);
     if (!this.options.queryFn) {
       const observer = this.observers.find((x) => x.options.queryFn);
-      if (observer) {
-        this.setOptions(observer.options);
-      }
+      if (observer) this.setOptions(observer.options);
     }
     if (true) {
-      if (!Array.isArray(this.options.queryKey)) {
-        console.error(
-          `As of v4, queryKey needs to be an Array. If you are using a string like 'repoData', please change it to an Array, e.g. ['repoData']`
-        );
-      }
+      if (!Array.isArray(this.options.queryKey)) console.error(`As of v4, queryKey needs to be an Array. If you are using a string like 'repoData', please change it to an Array, e.g. ['repoData']`);
     }
     const abortController = new AbortController();
     const addSignalProperty = (object) => {
-      Object.defineProperty(object, "signal", {
-        enumerable: true,
-        get: () => {
-          this.#abortSignalConsumed = true;
-          return abortController.signal;
+      Object.defineProperties(object, {
+        [fetchSignal]: {
+          value: abortController.signal,
+          enumerable: true
+        },
+        signal: {
+          enumerable: true,
+          get: () => {
+            this.#abortSignalConsumed = true;
+            return abortController.signal;
+          }
         }
       });
     };
@@ -1243,13 +1434,7 @@ var Query = class extends Removable {
       };
       const queryFnContext = createQueryFnContext();
       this.#abortSignalConsumed = false;
-      if (this.options.persister) {
-        return this.options.persister(
-          queryFn,
-          queryFnContext,
-          this
-        );
-      }
+      if (this.options.persister) return this.options.persister(queryFn, queryFnContext, this);
       return queryFn(queryFnContext);
     };
     const createFetchContext = () => {
@@ -1265,28 +1450,28 @@ var Query = class extends Removable {
       return context2;
     };
     const context = createFetchContext();
-    const behavior = this.#queryType === "infinite" ? infiniteQueryBehavior(
-      this.options.pages
-    ) : this.options.behavior;
-    behavior?.onFetch(context, this);
+    (this.#queryType === "infinite" ? infiniteQueryBehavior(this.options.pages) : this.options.behavior)?.onFetch(context, this);
     this.#revertState = this.state;
-    if (this.state.fetchStatus === "idle" || this.state.fetchMeta !== context.fetchOptions?.meta) {
-      this.#dispatch({ type: "fetch", meta: context.fetchOptions?.meta });
-    }
-    this.#retryer = createRetryer({
+    if (this.state.fetchStatus === "idle" || this.state.fetchMeta !== context.fetchOptions?.meta) this.#dispatch({
+      type: "fetch",
+      meta: context.fetchOptions?.meta
+    });
+    const retryer = this.#retryer = createRetryer({
       initialPromise: fetchOptions?.initialPromise,
       fn: context.fetchFn,
       onCancel: (error) => {
-        if (error instanceof CancelledError && error.revert) {
-          this.setState({
-            ...this.#revertState,
-            fetchStatus: "idle"
-          });
-        }
+        if (error instanceof CancelledError && error.revert) this.setState({
+          ...this.#revertState,
+          fetchStatus: "idle"
+        });
         abortController.abort();
       },
       onFail: (failureCount, error) => {
-        this.#dispatch({ type: "failed", failureCount, error });
+        this.#dispatch({
+          type: "failed",
+          failureCount,
+          error
+        });
       },
       onPause: () => {
         this.#dispatch({ type: "pause" });
@@ -1299,52 +1484,48 @@ var Query = class extends Removable {
       networkMode: context.options.networkMode,
       canRun: () => true
     });
-    try {
-      const data = await this.#retryer.start();
-      if (data === void 0) {
-        if (true) {
-          console.error(
-            `Query data cannot be undefined. Please make sure to return a value other than undefined from your query function. Affected query key: ${this.queryHash}`
-          );
+    const fetchPromise = (async () => {
+      try {
+        const data = await retryer.promise;
+        if (data === void 0) {
+          if (true) console.error(`Query data cannot be undefined. Please make sure to return a value other than undefined from your query function. Affected query key: ${this.queryHash}`);
+          throw new Error(`${this.queryHash} data is undefined`);
         }
-        throw new Error(`${this.queryHash} data is undefined`);
-      }
-      this.setData(data);
-      this.#cache.config.onSuccess?.(data, this);
-      this.#cache.config.onSettled?.(
-        data,
-        this.state.error,
-        this
-      );
-      return data;
-    } catch (error) {
-      if (error instanceof CancelledError) {
-        if (error.silent) {
-          return this.#retryer.promise;
-        } else if (error.revert) {
-          if (this.state.data === void 0) {
+        this.setData(data);
+        this.#cache.config.onSuccess?.(data, this);
+        this.#cache.config.onSettled?.(data, this.state.error, this);
+        return data;
+      } catch (error) {
+        if (error instanceof CancelledError) {
+          if (error.silent) {
+            if (this.#retryer !== retryer && this.#fetchPromise) return this.#fetchPromise;
             throw error;
+          } else if (error.revert) {
+            if (this.state.data === void 0) throw error;
+            return this.state.data;
           }
-          return this.state.data;
         }
+        this.#dispatch({
+          type: "error",
+          error
+        });
+        this.#cache.config.onError?.(error, this);
+        this.#cache.config.onSettled?.(this.state.data, error, this);
+        throw error;
+      } finally {
+        if (this.#retryer === retryer) {
+          this.#retryer = void 0;
+          this.#fetchPromise = void 0;
+        }
+        this.#scheduleGcIfCached();
       }
-      this.#dispatch({
-        type: "error",
-        error
-      });
-      this.#cache.config.onError?.(
-        error,
-        this
-      );
-      this.#cache.config.onSettled?.(
-        this.state.data,
-        error,
-        this
-      );
-      throw error;
-    } finally {
-      this.scheduleGc();
-    }
+    })();
+    this.#fetchPromise = fetchPromise;
+    retryer.start();
+    return fetchPromise;
+  }
+  #scheduleGcIfCached() {
+    if (this.#cache.get(this.queryHash) === this) this.scheduleGc();
   }
   #dispatch(action) {
     const reducer = (state) => {
@@ -1371,7 +1552,7 @@ var Query = class extends Removable {
             ...fetchState(state.data, this.options),
             fetchMeta: action.meta ?? null
           };
-        case "success":
+        case "success": {
           const newState = {
             ...state,
             ...successState(action.data, action.dataUpdatedAt),
@@ -1384,7 +1565,8 @@ var Query = class extends Removable {
           };
           this.#revertState = action.manual ? newState : void 0;
           return newState;
-        case "error":
+        }
+        case "error": {
           const error = action.error;
           return {
             ...state,
@@ -1395,10 +1577,9 @@ var Query = class extends Removable {
             fetchFailureReason: error,
             fetchStatus: "idle",
             status: "error",
-            // flag existing data as invalidated if we get a background error
-            // note that "no data" always means stale so we can set unconditionally here
             isInvalidated: true
           };
+        }
         case "invalidate":
           return {
             ...state,
@@ -1413,10 +1594,14 @@ var Query = class extends Removable {
     };
     this.state = reducer(this.state);
     notifyManager.batch(() => {
-      this.observers.forEach((observer) => {
+      this.observers.slice().forEach((observer) => {
         observer.onQueryUpdate();
       });
-      this.#cache.notify({ query: this, type: "updated", action });
+      this.#cache.notify({
+        query: this,
+        type: "updated",
+        action
+      });
     });
   }
 };
@@ -1462,155 +1647,236 @@ function getDefaultState(options) {
 
 // node_modules/@tanstack/query-core/build/modern/queryObserver.js
 var QueryObserver = class extends Subscribable {
-  constructor(client, options) {
-    super();
-    this.options = options;
-    this.#client = client;
-    this.#selectError = null;
-    this.#currentThenable = pendingThenable();
-    this.bindMethods();
-    this.setOptions(options);
-  }
   #client;
   #currentQuery = void 0;
   #currentQueryInitialState = void 0;
   #currentResult = void 0;
-  #currentResultState;
   #currentResultOptions;
-  #currentThenable;
   #selectError;
   #selectFn;
+  #selectInput;
   #selectResult;
-  // This property keeps track of the last query with defined data.
-  // It will be used to pass the previous data and query to the placeholder function between renders.
   #lastQueryWithDefinedData;
   #staleTimeoutId;
   #refetchIntervalId;
   #currentRefetchInterval;
   #trackedProps = /* @__PURE__ */ new Set();
+  constructor(client, options) {
+    super();
+    this.options = options;
+    this.#client = client;
+    this.#selectError = null;
+    this.bindMethods();
+    this.setOptions(options);
+  }
+  /**
+  * Binds the methods of the result (`refetch`) to the observer, so they keep working when destructured
+  * from it. Subclasses override it to bind their own result methods as well.
+  */
   bindMethods() {
     this.refetch = this.refetch.bind(this);
   }
   onSubscribe() {
     if (this.listeners.size === 1) {
       this.#currentQuery.addObserver(this);
-      if (shouldFetchOnMount(this.#currentQuery, this.options)) {
-        this.#executeFetch();
-      } else {
-        this.updateResult();
-      }
+      if (shouldFetchOnMount(this.#currentQuery, this.options)) this.#executeFetch();
+      else this.updateResult();
       this.#updateTimers();
     }
   }
   onUnsubscribe() {
-    if (!this.hasListeners()) {
-      this.destroy();
-    }
+    if (!this.hasListeners()) this.destroy();
   }
+  /**
+  * Returns whether the observed query is currently stale and configured
+  * (via the `refetchOnReconnect` option) to refetch when the network
+  * reconnects.
+  * @returns `true` if the observer should refetch the query on reconnect.
+  */
   shouldFetchOnReconnect() {
-    return shouldFetchOn(
-      this.#currentQuery,
-      this.options,
-      this.options.refetchOnReconnect
-    );
+    return shouldFetchOn(this.#currentQuery, this.options, this.options.refetchOnReconnect);
   }
+  /**
+  * Returns whether the observed query is currently stale and configured
+  * (via the `refetchOnWindowFocus` option) to refetch when the window
+  * regains focus.
+  * @returns `true` if the observer should refetch the query on window focus.
+  */
   shouldFetchOnWindowFocus() {
-    return shouldFetchOn(
-      this.#currentQuery,
-      this.options,
-      this.options.refetchOnWindowFocus
-    );
+    return shouldFetchOn(this.#currentQuery, this.options, this.options.refetchOnWindowFocus);
   }
+  /**
+  * Stops observing the current query: clears all listeners, cancels the
+  * stale and refetch-interval timers, and removes this observer from the
+  * query it was observing.
+  */
   destroy() {
     this.listeners = /* @__PURE__ */ new Set();
     this.#clearStaleTimeout();
     this.#clearRefetchInterval();
     this.#currentQuery.removeObserver(this);
   }
+  /**
+  * Updates the observer's options. This will re-resolve the query being
+  * observed (switching to a different query if the `queryKey` changed),
+  * trigger a fetch if the new options require one and the observer has
+  * subscribers, recompute the current result, and reschedule the stale and
+  * refetch-interval timers as needed.
+  * @param options - The new observer options. They are defaulted with {@link
+  * QueryClient#defaultQueryOptions} before being applied.
+  * @throws {Error} If `enabled` is neither a boolean nor a function.
+  * @example
+  * ```ts
+  * observer.setOptions({ queryKey: ['posts', 1], queryFn: () => fetchPost(1) })
+  * // later: switch to a different query, reusing the same observer
+  * observer.setOptions({ queryKey: ['posts', 2], queryFn: () => fetchPost(2) })
+  * ```
+  */
   setOptions(options) {
     const prevOptions = this.options;
     const prevQuery = this.#currentQuery;
     this.options = this.#client.defaultQueryOptions(options);
-    if (this.options.enabled !== void 0 && typeof this.options.enabled !== "boolean" && typeof this.options.enabled !== "function" && typeof resolveQueryBoolean(this.options.enabled, this.#currentQuery) !== "boolean") {
-      throw new Error(
-        "Expected enabled to be a boolean or a callback that returns a boolean"
-      );
-    }
+    if (this.options.enabled !== void 0 && typeof this.options.enabled !== "boolean" && typeof this.options.enabled !== "function" && typeof resolveQueryValue(this.options.enabled, this.#currentQuery) !== "boolean") throw new Error("Expected enabled to be a boolean or a callback that returns a boolean");
     this.#updateQuery();
     this.#currentQuery.setOptions(this.options);
-    if (prevOptions._defaulted && !shallowEqualObjects(this.options, prevOptions)) {
-      this.#client.getQueryCache().notify({
-        type: "observerOptionsUpdated",
-        query: this.#currentQuery,
-        observer: this
-      });
-    }
+    if (prevOptions._defaulted && !shallowEqualObjects(this.options, prevOptions)) this.#client.getQueryCache().notify({
+      type: "observerOptionsUpdated",
+      query: this.#currentQuery,
+      observer: this
+    });
     const mounted = this.hasListeners();
-    if (mounted && shouldFetchOptionally(
-      this.#currentQuery,
-      prevQuery,
-      this.options,
-      prevOptions
-    )) {
-      this.#executeFetch();
-    }
+    if (mounted && shouldFetchOptionally(this.#currentQuery, prevQuery, this.options, prevOptions)) this.#executeFetch();
     this.updateResult();
-    if (mounted && (this.#currentQuery !== prevQuery || resolveQueryBoolean(this.options.enabled, this.#currentQuery) !== resolveQueryBoolean(prevOptions.enabled, this.#currentQuery) || resolveStaleTime(this.options.staleTime, this.#currentQuery) !== resolveStaleTime(prevOptions.staleTime, this.#currentQuery))) {
-      this.#updateStaleTimeout();
-    }
+    if (mounted && (this.#currentQuery !== prevQuery || resolveQueryValue(this.options.enabled, this.#currentQuery) !== resolveQueryValue(prevOptions.enabled, this.#currentQuery) || resolveQueryValue(this.options.staleTime, this.#currentQuery) !== resolveQueryValue(prevOptions.staleTime, this.#currentQuery))) this.#updateStaleTimeout();
     const nextRefetchInterval = this.#computeRefetchInterval();
-    if (mounted && (this.#currentQuery !== prevQuery || resolveQueryBoolean(this.options.enabled, this.#currentQuery) !== resolveQueryBoolean(prevOptions.enabled, this.#currentQuery) || nextRefetchInterval !== this.#currentRefetchInterval)) {
-      this.#updateRefetchInterval(nextRefetchInterval);
-    }
+    if (mounted && (this.#currentQuery !== prevQuery || resolveQueryValue(this.options.enabled, this.#currentQuery) !== resolveQueryValue(prevOptions.enabled, this.#currentQuery) || nextRefetchInterval !== this.#currentRefetchInterval)) this.#updateRefetchInterval(nextRefetchInterval);
   }
+  /**
+  * Computes the result the observer would produce for the given (already-defaulted) options
+  * right now, building the underlying `Query` if it doesn't exist yet, without waiting for a
+  * subscription callback. Called by framework adapters on every render (e.g. `useQuery`) so the
+  * returned value is available synchronously, ahead of `setOptions` triggering an actual fetch.
+  * @param options - The defaulted observer options to compute the result for.
+  * @returns The result for the given options.
+  */
   getOptimisticResult(options) {
     const query = this.#client.getQueryCache().build(this.#client, options);
     const result = this.createResult(query, options);
-    if (shouldAssignObserverCurrentProperties(this, result)) {
+    if (!shallowEqualObjects(this.getCurrentResult(), result)) {
       this.#currentResult = result;
-      this.#currentResultOptions = this.options;
-      this.#currentResultState = this.#currentQuery.state;
+      this.#currentResultOptions = options;
     }
     return result;
   }
+  /**
+  * Returns the most recently computed `QueryObserverResult` for the
+  * observed query. This is a point-in-time read; to be notified of updates
+  * as they happen, subscribe to the observer instead (its inherited
+  * `subscribe` method).
+  * @returns The observer's latest result.
+  * @example
+  * ```ts
+  * const result = observer.getCurrentResult()
+  * console.log(result.status, result.data)
+  * ```
+  */
   getCurrentResult() {
     return this.#currentResult;
   }
+  /**
+  * Wraps a `QueryObserverResult` in a `Proxy` that records which properties are read, via
+  * {@link QueryObserver#trackProp} (and an optional `onPropTracked` callback). Used by framework
+  * adapters when `notifyOnChangeProps` is not set, to implement its default "only re-render on
+  * properties you actually read" behavior.
+  * @param result - The result to wrap.
+  * @param onPropTracked - Called with the name of each property that is read.
+  * @returns A proxy of `result` that tracks property reads.
+  */
   trackResult(result, onPropTracked) {
-    return new Proxy(result, {
-      get: (target, key) => {
-        this.trackProp(key);
-        onPropTracked?.(key);
-        if (key === "promise") {
-          this.trackProp("data");
-          if (!this.options.experimental_prefetchInRender && this.#currentThenable.status === "pending") {
-            this.#currentThenable.reject(
-              new Error(
-                "experimental_prefetchInRender feature flag is not enabled"
-              )
-            );
-          }
-        }
-        return Reflect.get(target, key);
-      }
-    });
+    return new Proxy(result, { get: (target, key) => {
+      this.trackProp(key);
+      onPropTracked?.(key);
+      return Reflect.get(target, key);
+    } });
   }
+  /**
+  * Records that the given `QueryObserverResult` property was read, so a subsequent update only
+  * notifies this observer if a tracked property actually changed. Normally called indirectly via
+  * {@link QueryObserver#trackResult}'s proxy; exposed directly for adapters that track property
+  * access themselves (e.g. through their own reactivity system) instead of via the proxy.
+  * @param key - The name of the property that was read.
+  */
   trackProp(key) {
     this.#trackedProps.add(key);
   }
+  /**
+  * Returns the `Query` instance this observer is currently observing.
+  * @returns The observed query.
+  */
   getCurrentQuery() {
     return this.#currentQuery;
   }
+  /**
+  * Refetches the observed query and returns a promise that resolves with
+  * the resulting `QueryObserverResult`.
+  * @param options - Set `cancelRefetch` to `false` to keep a running fetch instead of cancelling
+  * it, and `throwOnError` to `true` to reject when the refetch fails.
+  * @returns A promise that resolves with the result after the refetch.
+  * @example
+  * ```ts
+  * const result = await observer.refetch({ cancelRefetch: false })
+  * console.log(result.data)
+  * ```
+  */
   refetch({ ...options } = {}) {
-    return this.fetch({
-      ...options
-    });
+    return this.fetch({ ...options });
   }
+  /**
+  * Fetches a query defined by the given options without affecting this
+  * observer's own tracked query or result, and returns a promise that
+  * resolves with the `QueryObserverResult` for that fetch. This is useful
+  * for prefetching data that another observer (e.g. a query about to be
+  * navigated to) will need, ahead of time.
+  * @param options - The observer options of the query to fetch.
+  * @returns A promise that resolves with the result for the fetched query.
+  * @example
+  * ```ts
+  * const result = await observer.fetchOptimistic({
+  *   queryKey: ['posts', 2],
+  *   queryFn: () => fetchPost(2),
+  * })
+  * console.log(result.data)
+  * ```
+  */
   fetchOptimistic(options) {
     const defaultedOptions = this.#client.defaultQueryOptions(options);
     const query = this.#client.getQueryCache().build(this.#client, defaultedOptions);
-    return query.fetch().then(() => this.createResult(query, defaultedOptions));
+    let unsubscribe = () => {
+    };
+    let resolveEarly;
+    const cachePromise = new Promise((resolve) => {
+      resolveEarly = resolve;
+      unsubscribe = this.#client.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.query.queryHash === query.queryHash && query.state.data !== void 0) {
+          unsubscribe();
+          resolve(this.createResult(query, defaultedOptions));
+        }
+      });
+    });
+    return Promise.race([query.fetch(defaultedOptions).then(() => {
+      const result = this.createResult(query, defaultedOptions);
+      resolveEarly?.(result);
+      return result;
+    }).finally(() => {
+      unsubscribe();
+    }), cachePromise]);
   }
+  /**
+  * Fetches the observed query and updates the result once the fetch settles. Used by `refetch` and,
+  * in `InfiniteQueryObserver`, to fetch more pages.
+  * @param fetchOptions - Options for this fetch. `cancelRefetch` defaults to `true`.
+  * @returns A promise that resolves with the updated result.
+  */
   fetch(fetchOptions) {
     return this.#executeFetch({
       ...fetchOptions,
@@ -1622,45 +1888,31 @@ var QueryObserver = class extends Subscribable {
   }
   #executeFetch(fetchOptions) {
     this.#updateQuery();
-    let promise = this.#currentQuery.fetch(
-      this.options,
-      fetchOptions
-    );
-    if (!fetchOptions?.throwOnError) {
-      promise = promise.catch(noop);
-    }
+    let promise = this.#currentQuery.fetch(this.options, fetchOptions);
+    if (!fetchOptions?.throwOnError) promise = promise.catch(noop);
     return promise;
+  }
+  #shouldScheduleTimer(timeout) {
+    return !isServer2() && resolveQueryValue(this.options.enabled, this.#currentQuery) !== false && isValidTimeout(timeout);
   }
   #updateStaleTimeout() {
     this.#clearStaleTimeout();
-    const staleTime = resolveStaleTime(
-      this.options.staleTime,
-      this.#currentQuery
-    );
-    if (environmentManager.isServer() || this.#currentResult.isStale || !isValidTimeout(staleTime)) {
-      return;
-    }
-    const time = timeUntilStale(this.#currentResult.dataUpdatedAt, staleTime);
-    const timeout = time + 1;
+    const staleTime = resolveQueryValue(this.options.staleTime, this.#currentQuery);
+    if (this.#currentResult.isStale || !this.#shouldScheduleTimer(staleTime)) return;
+    const timeout = timeUntilStale(this.#currentResult.dataUpdatedAt, staleTime) + 1;
     this.#staleTimeoutId = timeoutManager.setTimeout(() => {
-      if (!this.#currentResult.isStale) {
-        this.updateResult();
-      }
+      if (!this.#currentResult.isStale) this.updateResult();
     }, timeout);
   }
   #computeRefetchInterval() {
-    return (typeof this.options.refetchInterval === "function" ? this.options.refetchInterval(this.#currentQuery) : this.options.refetchInterval) ?? false;
+    return resolveQueryValue(this.options.refetchInterval, this.#currentQuery) ?? false;
   }
   #updateRefetchInterval(nextInterval) {
     this.#clearRefetchInterval();
     this.#currentRefetchInterval = nextInterval;
-    if (environmentManager.isServer() || resolveQueryBoolean(this.options.enabled, this.#currentQuery) === false || !isValidTimeout(this.#currentRefetchInterval) || this.#currentRefetchInterval === 0) {
-      return;
-    }
+    if (this.#currentRefetchInterval === 0 || !this.#shouldScheduleTimer(this.#currentRefetchInterval)) return;
     this.#refetchIntervalId = timeoutManager.setInterval(() => {
-      if (this.options.refetchIntervalInBackground || focusManager.isFocused()) {
-        this.#executeFetch();
-      }
+      if (this.options.refetchIntervalInBackground || focusManager.isFocused()) this.#executeFetch();
     }, this.#currentRefetchInterval);
   }
   #updateTimers() {
@@ -1679,14 +1931,19 @@ var QueryObserver = class extends Subscribable {
       this.#refetchIntervalId = void 0;
     }
   }
+  /**
+  * Computes the result for a query and options from the query's state, applying `select`,
+  * `placeholderData`, and the derived flags. Subclasses override it to add their own fields.
+  * @param query - The query to compute the result for.
+  * @param options - The observer options to compute the result with.
+  * @returns The computed result.
+  */
   createResult(query, options) {
     const prevQuery = this.#currentQuery;
     const prevOptions = this.options;
     const prevResult = this.#currentResult;
-    const prevResultState = this.#currentResultState;
     const prevResultOptions = this.#currentResultOptions;
-    const queryChange = query !== prevQuery;
-    const queryInitialState = queryChange ? query.state : this.#currentQueryInitialState;
+    const queryInitialState = query !== prevQuery ? query.state : this.#currentQueryInitialState;
     const { state } = query;
     let newState = { ...state };
     let isPlaceholderData = false;
@@ -1695,67 +1952,57 @@ var QueryObserver = class extends Subscribable {
       const mounted = this.hasListeners();
       const fetchOnMount = !mounted && shouldFetchOnMount(query, options);
       const fetchOptionally = mounted && shouldFetchOptionally(query, prevQuery, options, prevOptions);
-      if (fetchOnMount || fetchOptionally) {
-        newState = {
-          ...newState,
-          ...fetchState(state.data, query.options)
-        };
-      }
-      if (options._optimisticResults === "isRestoring") {
-        newState.fetchStatus = "idle";
-      }
+      if (fetchOnMount || fetchOptionally) newState = {
+        ...newState,
+        ...fetchState(state.data, query.options)
+      };
+      if (options._optimisticResults === "isRestoring") newState.fetchStatus = "idle";
     }
     let { error, errorUpdatedAt, status } = newState;
     data = newState.data;
     let skipSelect = false;
     if (options.placeholderData !== void 0 && data === void 0 && status === "pending") {
       let placeholderData;
-      if (prevResult?.isPlaceholderData && options.placeholderData === prevResultOptions?.placeholderData) {
+      const isMemoizedPlaceholder = prevResult?.isPlaceholderData && options.placeholderData === prevResultOptions?.placeholderData;
+      if (isMemoizedPlaceholder) {
         placeholderData = prevResult.data;
         skipSelect = true;
-      } else {
-        placeholderData = typeof options.placeholderData === "function" ? options.placeholderData(
-          this.#lastQueryWithDefinedData?.state.data,
-          this.#lastQueryWithDefinedData
-        ) : options.placeholderData;
-      }
-      if (placeholderData !== void 0) {
+      } else placeholderData = typeof options.placeholderData === "function" ? options.placeholderData(this.#lastQueryWithDefinedData?.state.data, this.#lastQueryWithDefinedData) : options.placeholderData;
+      if (isMemoizedPlaceholder || placeholderData !== void 0) {
         status = "success";
-        data = replaceData(
-          prevResult?.data,
-          placeholderData,
-          options
-        );
+        data = replaceData(options.select && !skipSelect ? this.#selectInput : prevResult?.data, placeholderData, options);
         isPlaceholderData = true;
       }
     }
     if (options.select && data !== void 0 && !skipSelect) {
-      if (prevResult && data === prevResultState?.data && options.select === this.#selectFn) {
-        data = this.#selectResult;
-      } else {
-        try {
-          this.#selectFn = options.select;
-          data = options.select(data);
-          data = replaceData(prevResult?.data, data, options);
-          this.#selectResult = data;
-          this.#selectError = null;
-        } catch (selectError) {
-          this.#selectError = selectError;
-        }
+      if (data === this.#selectInput && options.select === this.#selectFn) data = this.#selectResult;
+      else try {
+        this.#selectFn = options.select;
+        this.#selectInput = data;
+        data = options.select(data);
+        data = replaceData(prevResult?.data, data, options);
+        this.#selectResult = data;
+        this.#selectError = null;
+      } catch (selectError) {
+        this.#selectError = selectError;
       }
+    } else if (data === void 0) {
+      this.#selectInput = void 0;
+      this.#selectError = null;
     }
     if (this.#selectError) {
       error = this.#selectError;
       data = this.#selectResult;
-      errorUpdatedAt = Date.now();
+      errorUpdatedAt = prevResult?.error === error ? prevResult.errorUpdatedAt : Date.now();
       status = "error";
+      isPlaceholderData = false;
     }
     const isFetching = newState.fetchStatus === "fetching";
     const isPending = status === "pending";
     const isError = status === "error";
     const isLoading = isPending && isFetching;
     const hasData = data !== void 0;
-    const result = {
+    return {
       status,
       fetchStatus: newState.fetchStatus,
       isPending,
@@ -1780,85 +2027,44 @@ var QueryObserver = class extends Subscribable {
       isRefetchError: isError && hasData,
       isStale: isStale(query, options),
       refetch: this.refetch,
-      promise: this.#currentThenable,
-      isEnabled: resolveQueryBoolean(options.enabled, query) !== false
+      isEnabled: resolveQueryValue(options.enabled, query) !== false
     };
-    const nextResult = result;
-    if (this.options.experimental_prefetchInRender) {
-      const hasResultData = nextResult.data !== void 0;
-      const isErrorWithoutData = nextResult.status === "error" && !hasResultData;
-      const finalizeThenableIfPossible = (thenable) => {
-        if (isErrorWithoutData) {
-          thenable.reject(nextResult.error);
-        } else if (hasResultData) {
-          thenable.resolve(nextResult.data);
-        }
-      };
-      const recreateThenable = () => {
-        const pending = this.#currentThenable = nextResult.promise = pendingThenable();
-        finalizeThenableIfPossible(pending);
-      };
-      const prevThenable = this.#currentThenable;
-      switch (prevThenable.status) {
-        case "pending":
-          if (query.queryHash === prevQuery.queryHash) {
-            finalizeThenableIfPossible(prevThenable);
-          }
-          break;
-        case "fulfilled":
-          if (isErrorWithoutData || nextResult.data !== prevThenable.value) {
-            recreateThenable();
-          }
-          break;
-        case "rejected":
-          if (!isErrorWithoutData || nextResult.error !== prevThenable.reason) {
-            recreateThenable();
-          }
-          break;
-      }
-    }
-    return nextResult;
   }
+  /**
+  * Recomputes and stores the current result from the current query/options, notifying listeners
+  * if it changed. Framework adapters call this right after subscribing to make sure no query
+  * update was missed in the gap between creating the observer and subscribing to it.
+  */
   updateResult() {
     const prevResult = this.#currentResult;
     const nextResult = this.createResult(this.#currentQuery, this.options);
-    this.#currentResultState = this.#currentQuery.state;
     this.#currentResultOptions = this.options;
-    if (this.#currentResultState.data !== void 0) {
-      this.#lastQueryWithDefinedData = this.#currentQuery;
-    }
-    if (shallowEqualObjects(nextResult, prevResult)) {
-      return;
-    }
+    if (this.#currentQuery.state.data !== void 0) this.#lastQueryWithDefinedData = this.#currentQuery;
+    if (shallowEqualObjects(nextResult, prevResult)) return;
     this.#currentResult = nextResult;
     const shouldNotifyListeners = () => {
-      if (!prevResult) {
-        return true;
-      }
+      if (!prevResult) return true;
       const { notifyOnChangeProps } = this.options;
       const notifyOnChangePropsValue = typeof notifyOnChangeProps === "function" ? notifyOnChangeProps() : notifyOnChangeProps;
-      if (notifyOnChangePropsValue === "all" || !notifyOnChangePropsValue && !this.#trackedProps.size) {
-        return true;
-      }
-      const includedProps = new Set(
-        notifyOnChangePropsValue ?? this.#trackedProps
-      );
-      if (this.options.throwOnError) {
-        includedProps.add("error");
-      }
-      return Object.keys(this.#currentResult).some((key) => {
-        const typedKey = key;
-        const changed = this.#currentResult[typedKey] !== prevResult[typedKey];
-        return changed && includedProps.has(typedKey);
-      });
+      if (notifyOnChangePropsValue === "all" || !notifyOnChangePropsValue && !this.#trackedProps.size) return true;
+      if (this.options.throwOnError && this.#currentResult.error !== prevResult.error) return true;
+      for (const key of notifyOnChangePropsValue ?? this.#trackedProps) if (this.#currentResult[key] !== prevResult[key]) return true;
+      return false;
     };
-    this.#notify({ listeners: shouldNotifyListeners() });
+    const notifyListeners = shouldNotifyListeners();
+    notifyManager.batch(() => {
+      if (notifyListeners) this.listeners.forEach((listener) => {
+        listener(this.#currentResult);
+      });
+      this.#client.getQueryCache().notify({
+        query: this.#currentQuery,
+        type: "observerResultsUpdated"
+      });
+    });
   }
   #updateQuery() {
     const query = this.#client.getQueryCache().build(this.#client, this.options);
-    if (query === this.#currentQuery) {
-      return;
-    }
+    if (query === this.#currentQuery) return;
     const prevQuery = this.#currentQuery;
     this.#currentQuery = query;
     this.#currentQueryInitialState = query.state;
@@ -1867,50 +2073,34 @@ var QueryObserver = class extends Subscribable {
       query.addObserver(this);
     }
   }
+  /**
+  * Updates the observer's result when the observed query changes, and reschedules its timers if it
+  * has listeners.
+  * @internal
+  */
   onQueryUpdate() {
     this.updateResult();
-    if (this.hasListeners()) {
-      this.#updateTimers();
-    }
-  }
-  #notify(notifyOptions) {
-    notifyManager.batch(() => {
-      if (notifyOptions.listeners) {
-        this.listeners.forEach((listener) => {
-          listener(this.#currentResult);
-        });
-      }
-      this.#client.getQueryCache().notify({
-        query: this.#currentQuery,
-        type: "observerResultsUpdated"
-      });
-    });
+    if (this.hasListeners()) this.#updateTimers();
   }
 };
 function shouldLoadOnMount(query, options) {
-  return resolveQueryBoolean(options.enabled, query) !== false && query.state.data === void 0 && !(query.state.status === "error" && resolveQueryBoolean(options.retryOnMount, query) === false);
+  return resolveQueryValue(options.enabled, query) !== false && query.state.data === void 0 && !(query.state.status === "error" && resolveQueryValue(options.retryOnMount, query) === false);
 }
 function shouldFetchOnMount(query, options) {
   return shouldLoadOnMount(query, options) || query.state.data !== void 0 && shouldFetchOn(query, options, options.refetchOnMount);
 }
 function shouldFetchOn(query, options, field) {
-  if (resolveQueryBoolean(options.enabled, query) !== false && resolveStaleTime(options.staleTime, query) !== "static") {
-    const value = typeof field === "function" ? field(query) : field;
+  if (resolveQueryValue(options.enabled, query) !== false && resolveQueryValue(options.staleTime, query) !== "static") {
+    const value = resolveQueryValue(field, query);
     return value === "always" || value !== false && isStale(query, options);
   }
   return false;
 }
 function shouldFetchOptionally(query, prevQuery, options, prevOptions) {
-  return (query !== prevQuery || resolveQueryBoolean(prevOptions.enabled, query) === false) && (!options.suspense || query.state.status !== "error") && isStale(query, options);
+  return (query !== prevQuery || resolveQueryValue(prevOptions.enabled, query) === false) && (!options.suspense || query.state.status !== "error") && isStale(query, options);
 }
 function isStale(query, options) {
-  return resolveQueryBoolean(options.enabled, query) !== false && query.isStaleByTime(resolveStaleTime(options.staleTime, query));
-}
-function shouldAssignObserverCurrentProperties(observer, optimisticResult) {
-  if (!shallowEqualObjects(observer.getCurrentResult(), optimisticResult)) {
-    return true;
-  }
-  return false;
+  return resolveQueryValue(options.enabled, query) !== false && query.isStaleByTime(resolveQueryValue(options.staleTime, query));
 }
 
 // node_modules/@tanstack/query-core/build/modern/infiniteQueryObserver.js
@@ -1923,28 +2113,79 @@ var InfiniteQueryObserver = class extends QueryObserver {
     this.fetchNextPage = this.fetchNextPage.bind(this);
     this.fetchPreviousPage = this.fetchPreviousPage.bind(this);
   }
+  /**
+  * Updates the observer's options. Behaves the same as
+  * `QueryObserver.setOptions`, additionally marking the options as
+  * belonging to an infinite query before delegating to the base
+  * implementation.
+  * @param options - The new infinite query observer options.
+  */
   setOptions(options) {
     options._type = "infinite";
     super.setOptions(options);
   }
+  /**
+  * The infinite-query counterpart of {@link QueryObserver#getOptimisticResult}, marking the
+  * options as an infinite query before delegating to it. Called by framework adapters (e.g.
+  * `useInfiniteQuery`) ahead of subscribing, to compute the current `InfiniteQueryObserverResult`
+  * synchronously.
+  * @param options - The defaulted infinite query observer options to compute the result for.
+  * @returns The result for the given options.
+  */
   getOptimisticResult(options) {
     options._type = "infinite";
     return super.getOptimisticResult(options);
   }
+  /**
+  * Fetches the next page of the infinite query and returns a promise that
+  * resolves with the resulting `InfiniteQueryObserverResult`. The page
+  * param used for the fetch is determined by `getNextPageParam`, which
+  * receives the current pages/page params and whose result also determines
+  * `hasNextPage`.
+  * @param options - Set `cancelRefetch` to `false` to ignore the call while a fetch is running,
+  * and `throwOnError` to `true` to reject when the fetch fails.
+  * @returns A promise that resolves with the result after the next page is fetched. With
+  * `cancelRefetch: false`, a running fetch is reused instead, so the next page may not be fetched.
+  * @see {@link InfiniteQueryObserver#fetchPreviousPage}
+  * @example
+  * ```ts
+  * const { hasNextPage } = observer.getCurrentResult()
+  *
+  * if (hasNextPage) {
+  *   await observer.fetchNextPage()
+  * }
+  * ```
+  */
   fetchNextPage(options) {
     return this.fetch({
       ...options,
-      meta: {
-        fetchMore: { direction: "forward" }
-      }
+      meta: { fetchMore: { direction: "forward" } }
     });
   }
+  /**
+  * Fetches the previous page of the infinite query and returns a promise
+  * that resolves with the resulting `InfiniteQueryObserverResult`. The page
+  * param used for the fetch is determined by `getPreviousPageParam`, which
+  * receives the current pages/page params and whose result also determines
+  * `hasPreviousPage`.
+  * @param options - Set `cancelRefetch` to `false` to ignore the call while a fetch is running,
+  * and `throwOnError` to `true` to reject when the fetch fails.
+  * @returns A promise that resolves with the result after the previous page is fetched. With
+  * `cancelRefetch: false`, a running fetch is reused instead, so the previous page may not be fetched.
+  * @see {@link InfiniteQueryObserver#fetchNextPage}
+  * @example
+  * ```ts
+  * const { hasPreviousPage } = observer.getCurrentResult()
+  *
+  * if (hasPreviousPage) {
+  *   await observer.fetchPreviousPage()
+  * }
+  * ```
+  */
   fetchPreviousPage(options) {
     return this.fetch({
       ...options,
-      meta: {
-        fetchMore: { direction: "backward" }
-      }
+      meta: { fetchMore: { direction: "backward" } }
     });
   }
   createResult(query, options) {
@@ -1956,7 +2197,7 @@ var InfiniteQueryObserver = class extends QueryObserver {
     const isFetchingNextPage = isFetching && fetchDirection === "forward";
     const isFetchPreviousPageError = isError && fetchDirection === "backward";
     const isFetchingPreviousPage = isFetching && fetchDirection === "backward";
-    const result = {
+    return {
       ...parentResult,
       fetchNextPage: this.fetchNextPage,
       fetchPreviousPage: this.fetchPreviousPage,
@@ -1969,7 +2210,6 @@ var InfiniteQueryObserver = class extends QueryObserver {
       isRefetchError: isRefetchError && !isFetchNextPageError && !isFetchPreviousPageError,
       isRefetching: isRefetching && !isFetchingNextPage && !isFetchingPreviousPage
     };
-    return result;
   }
 };
 
@@ -1989,13 +2229,28 @@ var Mutation = class extends Removable {
     this.setOptions(config.options);
     this.scheduleGc();
   }
+  /**
+  * Replaces the mutation's options and applies their `gcTime`.
+  * @internal
+  * @param options - The new mutation options.
+  */
   setOptions(options) {
     this.options = options;
     this.updateGcTime(this.options.gcTime);
   }
+  /**
+  * The `meta` object passed in the mutation's options, if any.
+  * @returns The mutation's `meta`, or `undefined` if none was set.
+  */
   get meta() {
     return this.options.meta;
   }
+  /**
+  * Subscribes an observer to the mutation and stops its garbage collection.
+  * @internal
+  * @param observer - The observer to add. Adding an observer that is already subscribed does
+  * nothing.
+  */
   addObserver(observer) {
     if (!this.#observers.includes(observer)) {
       this.#observers.push(observer);
@@ -2007,9 +2262,15 @@ var Mutation = class extends Removable {
       });
     }
   }
+  /**
+  * Unsubscribes an observer from the mutation.
+  * @internal
+  * @param observer - The observer to remove. Schedules garbage collection if the mutation
+  * is still in the cache.
+  */
   removeObserver(observer) {
     this.#observers = this.#observers.filter((x) => x !== observer);
-    this.scheduleGc();
+    if (this.#mutationCache.has(this)) this.scheduleGc();
     this.#mutationCache.notify({
       type: "observerRemoved",
       mutation: this,
@@ -2018,17 +2279,64 @@ var Mutation = class extends Removable {
   }
   optionalRemove() {
     if (!this.#observers.length) {
-      if (this.state.status === "pending") {
-        this.scheduleGc();
-      } else {
-        this.#mutationCache.remove(this);
-      }
+      if (this.state.status === "pending") this.scheduleGc();
+      else this.#mutationCache.remove(this);
     }
   }
+  /**
+  * Resumes a mutation that is currently paused or was restored from a
+  * dehydrated, still-`pending` state.
+  *
+  * - If this mutation has an active retryer (it paused mid-attempt, e.g. due
+  *   to the network mode or scope-based queuing), its retryer is resumed.
+  * - Otherwise, if the mutation's status is still `pending` (e.g. it was
+  *   dehydrated while an attempt was in flight and never got a retryer in
+  *   this instance), `execute` is called again with the last known variables.
+  * - Otherwise the mutation has already settled and this resolves immediately
+  *   without running anything again.
+  * @returns A promise that settles with the resumed mutation: it rejects if the mutation fails.
+  * It resolves immediately if the mutation has already settled.
+  * @see {@link Mutation#execute}
+  * @example
+  * ```ts
+  * // typically driven by reconnect handling, e.g. queryClient.resumePausedMutations()
+  * const mutation = mutationCache.find({ mutationKey: ['addPost'] })
+  * await mutation?.continue()
+  * ```
+  */
   continue() {
-    return this.#retryer?.continue() ?? // continuing a mutation assumes that variables are set, mutation must have been dehydrated before
-    this.execute(this.state.variables);
+    return this.#retryer?.continue() ?? (this.state.status === "pending" ? this.execute(this.state.variables) : Promise.resolve());
   }
+  /**
+  * Runs the mutation function for the given variables through a retryer, and
+  * drives the mutation's state and lifecycle callbacks through to settlement.
+  *
+  * If this mutation's state is already `pending` when `execute` is called
+  * (i.e. it was restored, still in-flight, from a dehydrated state), the
+  * `onMutate` step is skipped and a `continue` action is dispatched to
+  * unpause it; otherwise a `pending` action is dispatched first, then the
+  * mutation cache's `onMutate` and the mutation's own `onMutate` option are
+  * awaited in that order, and the resulting context is stored.
+  *
+  * The mutation function is then run (subject to `retry`/`retryDelay`/
+  * `networkMode`, and to the mutation cache's scope-based serialization).
+  * On success, the cache's `onSuccess`/`onSettled` callbacks run before the
+  * mutation's own `onSuccess`/`onSettled` options, a `success` action is
+  * dispatched, and the resolved data is returned. On failure, the same
+  * cache-then-option ordering is used for `onError`/`onSettled`, but each of
+  * those four callbacks is individually caught so that a throwing callback
+  * cannot mask the original error; an `error` action is then dispatched and
+  * the original error is re-thrown.
+  * @param variables - The variables passed to the `mutationFn`.
+  * @returns A promise that resolves with the mutation's data, or rejects with its error.
+  * @see {@link Mutation#continue}
+  * @example
+  * ```ts
+  * // Called internally by `MutationObserver.mutate` and `Mutation.continue` —
+  * // applications normally trigger mutations through those, not this method.
+  * const data = await mutation.execute(variables)
+  * ```
+  */
   async execute(variables) {
     const onContinue = () => {
       this.#dispatch({ type: "continue" });
@@ -2038,15 +2346,17 @@ var Mutation = class extends Removable {
       meta: this.options.meta,
       mutationKey: this.options.mutationKey
     };
-    this.#retryer = createRetryer({
+    const retryer = this.#retryer = createRetryer({
       fn: () => {
-        if (!this.options.mutationFn) {
-          return Promise.reject(new Error("No mutationFn found"));
-        }
+        if (!this.options.mutationFn) return Promise.reject(/* @__PURE__ */ new Error("No mutationFn found"));
         return this.options.mutationFn(variables, mutationFnContext);
       },
       onFail: (failureCount, error) => {
-        this.#dispatch({ type: "failed", failureCount, error });
+        this.#dispatch({
+          type: "failed",
+          failureCount,
+          error
+        });
       },
       onPause: () => {
         this.#dispatch({ type: "pause" });
@@ -2058,111 +2368,63 @@ var Mutation = class extends Removable {
       canRun: () => this.#mutationCache.canRun(this)
     });
     const restored = this.state.status === "pending";
-    const isPaused = !this.#retryer.canStart();
+    const isPaused = !retryer.canStart();
     try {
-      if (restored) {
-        onContinue();
-      } else {
-        this.#dispatch({ type: "pending", variables, isPaused });
-        if (this.#mutationCache.config.onMutate) {
-          await this.#mutationCache.config.onMutate(
-            variables,
-            this,
-            mutationFnContext
-          );
-        }
-        const context = await this.options.onMutate?.(
+      if (restored) onContinue();
+      else {
+        this.#dispatch({
+          type: "pending",
           variables,
-          mutationFnContext
-        );
-        if (context !== this.state.context) {
-          this.#dispatch({
-            type: "pending",
-            context,
-            variables,
-            isPaused
-          });
-        }
+          isPaused
+        });
+        if (this.#mutationCache.config.onMutate) await this.#mutationCache.config.onMutate(variables, this, mutationFnContext);
+        const context = await this.options.onMutate?.(variables, mutationFnContext);
+        if (context !== this.state.context) this.#dispatch({
+          type: "pending",
+          context,
+          variables,
+          isPaused
+        });
       }
-      const data = await this.#retryer.start();
-      await this.#mutationCache.config.onSuccess?.(
-        data,
-        variables,
-        this.state.context,
-        this,
-        mutationFnContext
-      );
-      await this.options.onSuccess?.(
-        data,
-        variables,
-        this.state.context,
-        mutationFnContext
-      );
-      await this.#mutationCache.config.onSettled?.(
-        data,
-        null,
-        this.state.variables,
-        this.state.context,
-        this,
-        mutationFnContext
-      );
-      await this.options.onSettled?.(
-        data,
-        null,
-        variables,
-        this.state.context,
-        mutationFnContext
-      );
-      this.#dispatch({ type: "success", data });
+      if (this.state.isPaused && retryer.canStart()) onContinue();
+      const data = await retryer.start();
+      await this.#mutationCache.config.onSuccess?.(data, variables, this.state.context, this, mutationFnContext);
+      await this.options.onSuccess?.(data, variables, this.state.context, mutationFnContext);
+      await this.#mutationCache.config.onSettled?.(data, null, this.state.variables, this.state.context, this, mutationFnContext);
+      await this.options.onSettled?.(data, null, variables, this.state.context, mutationFnContext);
+      this.#dispatch({
+        type: "success",
+        data
+      });
       return data;
     } catch (error) {
       try {
-        await this.#mutationCache.config.onError?.(
-          error,
-          variables,
-          this.state.context,
-          this,
-          mutationFnContext
-        );
+        await this.#mutationCache.config.onError?.(error, variables, this.state.context, this, mutationFnContext);
       } catch (e) {
-        void Promise.reject(e);
+        Promise.reject(e);
       }
       try {
-        await this.options.onError?.(
-          error,
-          variables,
-          this.state.context,
-          mutationFnContext
-        );
+        await this.options.onError?.(error, variables, this.state.context, mutationFnContext);
       } catch (e) {
-        void Promise.reject(e);
+        Promise.reject(e);
       }
       try {
-        await this.#mutationCache.config.onSettled?.(
-          void 0,
-          error,
-          this.state.variables,
-          this.state.context,
-          this,
-          mutationFnContext
-        );
+        await this.#mutationCache.config.onSettled?.(void 0, error, this.state.variables, this.state.context, this, mutationFnContext);
       } catch (e) {
-        void Promise.reject(e);
+        Promise.reject(e);
       }
       try {
-        await this.options.onSettled?.(
-          void 0,
-          error,
-          variables,
-          this.state.context,
-          mutationFnContext
-        );
+        await this.options.onSettled?.(void 0, error, variables, this.state.context, mutationFnContext);
       } catch (e) {
-        void Promise.reject(e);
+        Promise.reject(e);
       }
-      this.#dispatch({ type: "error", error });
+      this.#dispatch({
+        type: "error",
+        error
+      });
       throw error;
     } finally {
+      if (this.#retryer === retryer) this.#retryer = void 0;
       this.#mutationCache.runNext(this);
     }
   }
@@ -2249,6 +2511,9 @@ function getDefaultState2() {
 
 // node_modules/@tanstack/query-core/build/modern/mutationCache.js
 var MutationCache = class extends Subscribable {
+  #mutations;
+  #scopes;
+  #mutationId;
   constructor(config = {}) {
     super();
     this.config = config;
@@ -2256,9 +2521,15 @@ var MutationCache = class extends Subscribable {
     this.#scopes = /* @__PURE__ */ new Map();
     this.#mutationId = 0;
   }
-  #mutations;
-  #scopes;
-  #mutationId;
+  /**
+  * Creates a mutation and adds it to the cache.
+  * @internal
+  * @param client - The client the mutation belongs to, used to default its options.
+  * @param options - The mutation options. They are defaulted with {@link
+  * QueryClient#defaultMutationOptions}.
+  * @param state - The initial state of the mutation, e.g. when restoring a dehydrated mutation.
+  * @returns The new mutation, already added to the cache.
+  */
   build(client, options, state) {
     const mutation = new Mutation({
       client,
@@ -2270,80 +2541,170 @@ var MutationCache = class extends Subscribable {
     this.add(mutation);
     return mutation;
   }
+  /**
+  * Adds a mutation to the cache.
+  * @internal
+  * @param mutation - The mutation to add. If it has a `scope`, it is queued in that scope.
+  */
   add(mutation) {
     this.#mutations.add(mutation);
     const scope = scopeFor(mutation);
     if (typeof scope === "string") {
       const scopedMutations = this.#scopes.get(scope);
-      if (scopedMutations) {
-        scopedMutations.push(mutation);
-      } else {
-        this.#scopes.set(scope, [mutation]);
-      }
+      if (scopedMutations) scopedMutations.push(mutation);
+      else this.#scopes.set(scope, [mutation]);
     }
-    this.notify({ type: "added", mutation });
+    this.notify({
+      type: "added",
+      mutation
+    });
   }
+  /**
+  * Removes a mutation from the cache and clears its garbage collection timer.
+  * @internal
+  * @param mutation - The mutation to remove, also from its scope's queue.
+  */
   remove(mutation) {
     if (this.#mutations.delete(mutation)) {
+      mutation.destroy();
       const scope = scopeFor(mutation);
       if (typeof scope === "string") {
         const scopedMutations = this.#scopes.get(scope);
         if (scopedMutations) {
           if (scopedMutations.length > 1) {
             const index = scopedMutations.indexOf(mutation);
-            if (index !== -1) {
-              scopedMutations.splice(index, 1);
-            }
-          } else if (scopedMutations[0] === mutation) {
-            this.#scopes.delete(scope);
-          }
+            if (index !== -1) scopedMutations.splice(index, 1);
+          } else if (scopedMutations[0] === mutation) this.#scopes.delete(scope);
         }
       }
     }
-    this.notify({ type: "removed", mutation });
+    this.notify({
+      type: "removed",
+      mutation
+    });
   }
+  /**
+  * Checks whether this cache still holds the given mutation.
+  * @internal
+  * @param mutation - The mutation to check.
+  * @returns Whether the mutation is in the cache.
+  */
+  has(mutation) {
+    return this.#mutations.has(mutation);
+  }
+  /**
+  * Checks whether a mutation can run now, given the other mutations in its `scope`.
+  * @internal
+  * @param mutation - The mutation to check.
+  * @returns `true` if the mutation has no `scope`, or no other mutation in its scope is pending
+  * ahead of it.
+  */
   canRun(mutation) {
     const scope = scopeFor(mutation);
     if (typeof scope === "string") {
-      const mutationsWithSameScope = this.#scopes.get(scope);
-      const firstPendingMutation = mutationsWithSameScope?.find(
-        (m) => m.state.status === "pending"
-      );
+      const firstPendingMutation = this.#scopes.get(scope)?.find((m) => m.state.status === "pending");
       return !firstPendingMutation || firstPendingMutation === mutation;
-    } else {
-      return true;
-    }
+    } else return true;
   }
+  /**
+  * Continues the next paused mutation in the same `scope` after a mutation finishes.
+  * @internal
+  * @param mutation - The mutation that finished.
+  * @returns A promise that resolves once the next paused mutation in the same scope has continued,
+  * or immediately if there is none.
+  */
   runNext(mutation) {
     const scope = scopeFor(mutation);
-    if (typeof scope === "string") {
-      const foundMutation = this.#scopes.get(scope)?.find((m) => m !== mutation && m.state.isPaused);
-      return foundMutation?.continue() ?? Promise.resolve();
-    } else {
-      return Promise.resolve();
-    }
+    if (typeof scope === "string") return this.#scopes.get(scope)?.find((m) => m !== mutation && m.state.isPaused)?.continue() ?? Promise.resolve();
+    else return Promise.resolve();
   }
+  /**
+  * Removes all mutations and clears their garbage collection timers.
+  * Mutations that are already running continue to execute.
+  * @example
+  * ```ts
+  * const mutationCache = queryClient.getMutationCache()
+  *
+  * mutationCache.clear()
+  * ```
+  */
   clear() {
     notifyManager.batch(() => {
-      this.#mutations.forEach((mutation) => {
-        this.notify({ type: "removed", mutation });
-      });
+      const mutations = this.getAll();
       this.#mutations.clear();
       this.#scopes.clear();
+      mutations.forEach((mutation) => mutation.destroy());
+      mutations.forEach((mutation) => {
+        this.notify({
+          type: "removed",
+          mutation
+        });
+      });
     });
   }
+  /**
+  * Returns all mutations within the cache.
+  *
+  * This is not typically needed for most applications, but can come in handy when needing more
+  * information about a mutation in rare scenarios.
+  * @returns Every mutation in the cache.
+  * @example
+  * ```ts
+  * const mutationCache = queryClient.getMutationCache()
+  *
+  * const mutations = mutationCache.getAll()
+  * ```
+  */
   getAll() {
     return Array.from(this.#mutations);
   }
+  /**
+  * A slightly more advanced method that can be used to get an existing mutation instance from
+  * the cache. If the mutation does not exist, `undefined` is returned.
+  *
+  * This is not typically needed for most applications, but can come in handy when needing more
+  * information about a mutation in rare scenarios.
+  * @param filters - The filters to match. `exact` defaults to `true`.
+  * @returns The first matching mutation, or `undefined`.
+  * @see {@link MutationCache#findAll}
+  * @example
+  * ```ts
+  * const mutationCache = queryClient.getMutationCache()
+  *
+  * const mutation = mutationCache.find({ mutationKey: ['addPost'] })
+  * ```
+  */
   find(filters) {
-    const defaultedFilters = { exact: true, ...filters };
-    return this.getAll().find(
-      (mutation) => matchMutation(defaultedFilters, mutation)
-    );
+    const defaultedFilters = {
+      exact: true,
+      ...filters
+    };
+    return this.getAll().find((mutation) => matchMutation(defaultedFilters, mutation));
   }
+  /**
+  * An even more advanced method that can be used to get existing mutation instances from the
+  * cache that match the given filters. If no mutations match, an empty array is returned.
+  *
+  * This is not typically needed for most applications, but can come in handy when needing more
+  * information about mutations in rare scenarios.
+  * @param filters - The filters to match. Without filters, every mutation is returned.
+  * @returns The matching mutations.
+  * @see {@link MutationCache#find}
+  * @example
+  * ```ts
+  * const mutationCache = queryClient.getMutationCache()
+  *
+  * const mutations = mutationCache.findAll({ mutationKey: ['addPost'] })
+  * ```
+  */
   findAll(filters = {}) {
     return this.getAll().filter((mutation) => matchMutation(filters, mutation));
   }
+  /**
+  * Notifies every cache listener of an event, in one batch.
+  * @internal
+  * @param event - The event passed to every listener.
+  */
   notify(event) {
     notifyManager.batch(() => {
       this.listeners.forEach((listener) => {
@@ -2351,13 +2712,14 @@ var MutationCache = class extends Subscribable {
       });
     });
   }
+  /**
+  * Continues every paused mutation, e.g. when the app comes back online.
+  * @internal
+  * @returns A promise that resolves once every paused mutation has continued and settled.
+  */
   resumePausedMutations() {
     const pausedMutations = this.getAll().filter((x) => x.state.isPaused);
-    return notifyManager.batch(
-      () => Promise.all(
-        pausedMutations.map((mutation) => mutation.continue().catch(noop))
-      )
-    );
+    return notifyManager.batch(() => Promise.all(pausedMutations.map((mutation) => mutation.continue().catch(noop))));
   }
 };
 function scopeFor(mutation) {
@@ -2377,44 +2739,110 @@ var MutationObserver = class extends Subscribable {
     this.bindMethods();
     this.#updateResult();
   }
+  /**
+  * Binds the methods of the result (`mutate` and `reset`) to the observer, so they keep working when
+  * destructured from it.
+  */
   bindMethods() {
     this.mutate = this.mutate.bind(this);
     this.reset = this.reset.bind(this);
   }
+  /**
+  * Updates the observer's options.
+  *
+  * If the new `mutationKey` differs from the previous one (and both were
+  * defined), the observer is reset, detaching it from the mutation it was
+  * observing. Otherwise, if the currently observed mutation is still
+  * `pending`, its options are updated in place as well.
+  * @param options - The new mutation observer options. They are defaulted with {@link
+  * QueryClient#defaultMutationOptions} before being applied.
+  * @example
+  * ```ts
+  * observer.setOptions({
+  *   mutationFn: (variables: { title: string }) => addPost(variables),
+  *   onSuccess: (data) => console.log(data),
+  * })
+  * ```
+  */
   setOptions(options) {
     const prevOptions = this.options;
     this.options = this.#client.defaultMutationOptions(options);
-    if (!shallowEqualObjects(this.options, prevOptions)) {
-      this.#client.getMutationCache().notify({
-        type: "observerOptionsUpdated",
-        mutation: this.#currentMutation,
-        observer: this
-      });
-    }
-    if (prevOptions?.mutationKey && this.options.mutationKey && hashKey(prevOptions.mutationKey) !== hashKey(this.options.mutationKey)) {
-      this.reset();
-    } else if (this.#currentMutation?.state.status === "pending") {
-      this.#currentMutation.setOptions(this.options);
+    if (prevOptions && !shallowEqualObjects(this.options, prevOptions)) this.#client.getMutationCache().notify({
+      type: "observerOptionsUpdated",
+      mutation: this.#currentMutation,
+      observer: this
+    });
+    if (prevOptions?.mutationKey && this.options.mutationKey && hashKey(prevOptions.mutationKey) !== hashKey(this.options.mutationKey)) this.reset();
+    else if (this.#currentMutation?.state.status === "pending") this.#currentMutation.setOptions(this.options);
+  }
+  onSubscribe() {
+    if (this.listeners.size === 1 && this.#currentMutation) {
+      this.#currentMutation.addObserver(this);
+      this.#updateResult();
     }
   }
   onUnsubscribe() {
-    if (!this.hasListeners()) {
-      this.#currentMutation?.removeObserver(this);
-    }
+    if (!this.hasListeners()) this.#currentMutation?.removeObserver(this);
   }
+  /**
+  * Updates the observer's result when the observed mutation changes, and notifies its listeners.
+  * @internal
+  * @param action - The action that updated the observed mutation, passed on to the observer's
+  * callbacks.
+  */
   onMutationUpdate(action) {
     this.#updateResult();
     this.#notify(action);
   }
+  /**
+  * Returns the observer's current result, derived from the observed
+  * mutation's state (or the default, `idle` state if no mutation has been
+  * built yet, e.g. before the first `mutate()` call or after `reset()`).
+  * @returns The observer's latest result.
+  */
   getCurrentResult() {
     return this.#currentResult;
   }
+  /**
+  * Detaches the observer from the mutation it is currently observing (if
+  * any) and resets the observed result back to its default, `idle` state.
+  *
+  * This does not cancel an in-flight mutation; the mutation itself keeps
+  * running to completion and its own callbacks still fire, but this
+  * observer stops reflecting its state and a subsequent `mutate()` call
+  * will build a brand new mutation.
+  * @see {@link MutationObserver#mutate}
+  * @example
+  * ```ts
+  * observer.reset()
+  * ```
+  */
   reset() {
     this.#currentMutation?.removeObserver(this);
     this.#currentMutation = void 0;
     this.#updateResult();
     this.#notify();
   }
+  /**
+  * Builds a new `Mutation` in the `MutationCache` using the observer's
+  * current options, detaches this observer from any previously observed
+  * mutation, attaches it to the new one, and executes it with the given
+  * variables.
+  *
+  * The optional per-call `options` (`onSuccess`/`onError`/`onSettled`) are
+  * invoked once the mutation settles, in addition to any callbacks defined
+  * on the observer's own options.
+  * @param variables - The variables passed to the `mutationFn`.
+  * @param options - Per-call `onSuccess`, `onError`, and `onSettled` callbacks.
+  * @returns A promise that resolves with the mutation's data, or rejects with its error.
+  * @example
+  * ```ts
+  * await observer.mutate(
+  *   { title: 'New post' },
+  *   { onSuccess: (data) => console.log(data) },
+  * )
+  * ```
+  */
   mutate(variables, options) {
     this.#mutateOptions = options;
     this.#currentMutation?.removeObserver(this);
@@ -2436,7 +2864,8 @@ var MutationObserver = class extends Subscribable {
   }
   #notify(action) {
     notifyManager.batch(() => {
-      if (this.#mutateOptions && this.hasListeners()) {
+      const mutateOptions = this.#mutateOptions;
+      if (mutateOptions && this.hasListeners()) {
         const variables = this.#currentResult.variables;
         const onMutateResult = this.#currentResult.context;
         const context = {
@@ -2446,47 +2875,25 @@ var MutationObserver = class extends Subscribable {
         };
         if (action?.type === "success") {
           try {
-            this.#mutateOptions.onSuccess?.(
-              action.data,
-              variables,
-              onMutateResult,
-              context
-            );
+            mutateOptions.onSuccess?.(action.data, variables, onMutateResult, context);
           } catch (e) {
-            void Promise.reject(e);
+            Promise.reject(e);
           }
           try {
-            this.#mutateOptions.onSettled?.(
-              action.data,
-              null,
-              variables,
-              onMutateResult,
-              context
-            );
+            mutateOptions.onSettled?.(action.data, null, variables, onMutateResult, context);
           } catch (e) {
-            void Promise.reject(e);
+            Promise.reject(e);
           }
         } else if (action?.type === "error") {
           try {
-            this.#mutateOptions.onError?.(
-              action.error,
-              variables,
-              onMutateResult,
-              context
-            );
+            mutateOptions.onError?.(action.error, variables, onMutateResult, context);
           } catch (e) {
-            void Promise.reject(e);
+            Promise.reject(e);
           }
           try {
-            this.#mutateOptions.onSettled?.(
-              void 0,
-              action.error,
-              variables,
-              onMutateResult,
-              context
-            );
+            mutateOptions.onSettled?.(void 0, action.error, variables, onMutateResult, context);
           } catch (e) {
-            void Promise.reject(e);
+            Promise.reject(e);
           }
         }
       }
@@ -2501,11 +2908,6 @@ var MutationObserver = class extends Subscribable {
 function difference(array1, array2) {
   const excludeSet = new Set(array2);
   return array1.filter((x) => !excludeSet.has(x));
-}
-function replaceAt(array, index, value) {
-  const copy = array.slice(0);
-  copy[index] = value;
-  return copy;
 }
 var QueriesObserver = class extends Subscribable {
   #client;
@@ -2528,52 +2930,51 @@ var QueriesObserver = class extends Subscribable {
     this.setQueries(queries);
   }
   onSubscribe() {
-    if (this.listeners.size === 1) {
-      this.#observers.forEach((observer) => {
-        observer.subscribe((result) => {
-          this.#onUpdate(observer, result);
-        });
-      });
-    }
+    if (this.listeners.size === 1) this.#observers.forEach((observer) => this.#subscribeTo(observer));
   }
   onUnsubscribe() {
-    if (!this.listeners.size) {
-      this.destroy();
-    }
+    if (!this.listeners.size) this.destroy();
   }
+  /**
+  * Stops observing all queries: clears all listeners and destroys every
+  * underlying `QueryObserver` this observer manages.
+  */
   destroy() {
     this.listeners = /* @__PURE__ */ new Set();
     this.#observers.forEach((observer) => {
       observer.destroy();
     });
   }
+  /**
+  * Replaces the set of queries being observed. Existing `QueryObserver`s
+  * are reused for queries that match an already-observed query hash;
+  * observers for queries that are no longer present are destroyed, and new
+  * observers are created and subscribed to for newly added queries.
+  * @param queries - The options of the queries to observe.
+  * @param options - Replaces the observer's options, e.g. its `combine` function.
+  * @example
+  * ```ts
+  * observer.setQueries([
+  *   { queryKey: ['post', 1], queryFn: fetchPost },
+  *   { queryKey: ['post', 3], queryFn: fetchPost },
+  * ])
+  * ```
+  */
   setQueries(queries, options) {
     this.#queries = queries;
     this.#options = options;
     if (true) {
-      const queryHashes = queries.map(
-        (query) => this.#client.defaultQueryOptions(query).queryHash
-      );
-      if (new Set(queryHashes).size !== queryHashes.length) {
-        console.warn(
-          "[QueriesObserver]: Duplicate Queries found. This might result in unexpected behavior."
-        );
-      }
+      const queryHashes = queries.map((query) => this.#client.defaultQueryOptions(query).queryHash);
+      if (new Set(queryHashes).size !== queryHashes.length) console.warn("[QueriesObserver]: Duplicate Queries found. This might result in unexpected behavior.");
     }
     notifyManager.batch(() => {
       const prevObservers = this.#observers;
       const newObserverMatches = this.#findMatchingObservers(this.#queries);
-      newObserverMatches.forEach(
-        (match) => match.observer.setOptions(match.defaultedQueryOptions)
-      );
+      newObserverMatches.forEach((match) => match.observer.setOptions(match.defaultedQueryOptions));
       const newObservers = newObserverMatches.map((match) => match.observer);
-      const newResult = newObservers.map(
-        (observer) => observer.getCurrentResult()
-      );
+      const newResult = newObservers.map((observer) => observer.getCurrentResult());
       const hasLengthChange = prevObservers.length !== newObservers.length;
-      const hasIndexChange = newObservers.some(
-        (observer, index) => observer !== prevObservers[index]
-      );
+      const hasIndexChange = newObservers.some((observer, index) => observer !== prevObservers[index]);
       const hasStructuralChange = hasLengthChange || hasIndexChange;
       const hasResultChange = hasStructuralChange ? true : newResult.some((result, index) => {
         const prev = this.#result[index];
@@ -2590,32 +2991,60 @@ var QueriesObserver = class extends Subscribable {
         difference(prevObservers, newObservers).forEach((observer) => {
           observer.destroy();
         });
-        difference(newObservers, prevObservers).forEach((observer) => {
-          observer.subscribe((result) => {
-            this.#onUpdate(observer, result);
-          });
-        });
+        difference(newObservers, prevObservers).forEach((observer) => this.#subscribeTo(observer));
       }
       this.#notify();
     });
   }
+  /**
+  * Returns the most recently computed array of `QueryObserverResult`s, one
+  * per observed query, in the same order as the queries passed to the
+  * constructor or `setQueries`.
+  * @returns The current results.
+  * @example
+  * ```ts
+  * const results = observer.getCurrentResult()
+  * const data = results.map((result) => result.data)
+  * ```
+  */
   getCurrentResult() {
     return this.#result;
   }
+  /**
+  * Returns the underlying `Query` instances currently being observed, in
+  * the same order as the queries passed to the constructor or `setQueries`.
+  * @returns The observed queries.
+  */
   getQueries() {
     return this.#observers.map((observer) => observer.getCurrentQuery());
   }
+  /**
+  * Returns the underlying `QueryObserver` instances this observer manages,
+  * in the same order as the queries passed to the constructor or
+  * `setQueries`.
+  * @returns The managed query observers.
+  */
   getObservers() {
     return this.#observers;
   }
+  /**
+  * The `QueriesObserver` counterpart of {@link QueryObserver#getOptimisticResult} — computes
+  * the result for the given (already-defaulted) queries right now, synchronously. Called by
+  * framework adapters (e.g. `useQueries`) ahead of subscribing, returning a tuple of the raw
+  * per-query results, a function to compute the combined result from them, and a function to
+  * wrap the results for property-access tracking. When the queries match the observed ones, the
+  * results also become the current result, so a later `setQueries` call with the same queries
+  * does not notify the listeners about them.
+  * @param queries - The defaulted options of the queries to compute the result for.
+  * @param combine - The `combine` function used by the returned `combineResult`, if any.
+  * @returns A tuple of the per-query results, a function that computes the combined result, and a
+  * function that returns the results wrapped for property-access tracking.
+  */
   getOptimisticResult(queries, combine) {
     const matches = this.#findMatchingObservers(queries);
-    const result = matches.map(
-      (match) => match.observer.getOptimisticResult(match.defaultedQueryOptions)
-    );
-    const queryHashes = matches.map(
-      (match) => match.defaultedQueryOptions.queryHash
-    );
+    const result = matches.map((match) => match.observer.getOptimisticResult(match.defaultedQueryOptions));
+    if (matches.length === this.#observers.length && matches.some((match, index) => match.observer.getCurrentResult() !== this.#result[index]) && matches.every((match, index) => match.observer === this.#observers[index])) this.#result = matches.map((match) => match.observer.getCurrentResult());
+    const queryHashes = matches.map((match) => match.defaultedQueryOptions.queryHash);
     return [
       result,
       (r) => {
@@ -2627,12 +3056,16 @@ var QueriesObserver = class extends Subscribable {
     ];
   }
   #trackResult(result, matches) {
+    const trackedProps = /* @__PURE__ */ new Set();
     return matches.map((match, index) => {
       const observerResult = result[index];
       return !match.defaultedQueryOptions.notifyOnChangeProps ? match.observer.trackResult(observerResult, (accessedProp) => {
-        matches.forEach((m) => {
-          m.observer.trackProp(accessedProp);
-        });
+        if (!trackedProps.has(accessedProp)) {
+          trackedProps.add(accessedProp);
+          matches.forEach((m) => {
+            m.observer.trackProp(accessedProp);
+          });
+        }
       }) : observerResult;
     });
   }
@@ -2640,24 +3073,20 @@ var QueriesObserver = class extends Subscribable {
     if (combine) {
       const lastHashes = this.#lastQueryHashes;
       const queryHashesChanged = queryHashes !== void 0 && lastHashes !== void 0 && (lastHashes.length !== queryHashes.length || queryHashes.some((hash, i) => hash !== lastHashes[i]));
-      if (!this.#combinedResult || this.#result !== this.#lastResult || queryHashesChanged || combine !== this.#lastCombine) {
+      if (this.#result !== this.#lastResult || queryHashesChanged || combine !== this.#lastCombine) {
         this.#lastCombine = combine;
         this.#lastResult = this.#result;
-        if (queryHashes !== void 0) {
-          this.#lastQueryHashes = queryHashes;
-        }
-        this.#combinedResult = replaceEqualDeep(
-          this.#combinedResult,
-          combine(input)
-        );
+        if (queryHashes !== void 0) this.#lastQueryHashes = queryHashes;
+        this.#combinedResult = replaceEqualDeep(this.#combinedResult, combine(input));
       }
       return this.#combinedResult;
     }
     return input;
   }
   #shouldSkipCombine() {
-    return this.#options?.combine !== void 0 && this.#observers.some((observer, index) => {
-      return observer.options.suspense && this.#result[index]?.data === void 0;
+    return !this.#options?.combine || this.#observers.some((observer, index) => {
+      const result = this.#result[index];
+      return observer.options.suspense && result?.data === void 0 || !!result?.isError && !result.isFetching && shouldThrowError(observer.options.throwOnError, [result.error, observer.getCurrentQuery()]);
     });
   }
   #findMatchingObservers(queries) {
@@ -2666,17 +3095,13 @@ var QueriesObserver = class extends Subscribable {
       const key = observer.options.queryHash;
       if (!key) return;
       const previousObservers = prevObserversMap.get(key);
-      if (previousObservers) {
-        previousObservers.push(observer);
-      } else {
-        prevObserversMap.set(key, [observer]);
-      }
+      if (previousObservers) previousObservers.push(observer);
+      else prevObserversMap.set(key, [observer]);
     });
     const observers = [];
     queries.forEach((options) => {
       const defaultedOptions = this.#client.defaultQueryOptions(options);
-      const match = prevObserversMap.get(defaultedOptions.queryHash)?.shift();
-      const observer = match ?? new QueryObserver(this.#client, defaultedOptions);
+      const observer = prevObserversMap.get(defaultedOptions.queryHash)?.shift() ?? new QueryObserver(this.#client, defaultedOptions);
       observers.push({
         defaultedQueryOptions: defaultedOptions,
         observer
@@ -2684,38 +3109,62 @@ var QueriesObserver = class extends Subscribable {
     });
     return observers;
   }
+  #subscribeTo(observer) {
+    observer.subscribe((result) => {
+      this.#onUpdate(observer, result);
+    });
+  }
   #onUpdate(observer, result) {
     const index = this.#observers.indexOf(observer);
     if (index !== -1) {
-      this.#result = replaceAt(this.#result, index, result);
+      this.#result = this.#result.slice();
+      this.#result[index] = result;
       this.#notify();
     }
   }
   #notify() {
     if (this.hasListeners()) {
-      const newTracked = this.#trackResult(this.#result, this.#observerMatches);
       const shouldSkipCombine = this.#shouldSkipCombine();
       const previousResult = this.#combinedResult;
-      const newResult = shouldSkipCombine ? previousResult : this.#combineResult(newTracked, this.#options?.combine);
-      if (shouldSkipCombine || previousResult !== newResult) {
-        notifyManager.batch(() => {
-          this.listeners.forEach((listener) => {
-            listener(this.#result);
-          });
+      const newResult = shouldSkipCombine ? previousResult : this.#combineResult(this.#trackResult(this.#result, this.#observerMatches), this.#options?.combine, this.#observerMatches.map((match) => match.defaultedQueryOptions.queryHash));
+      if (shouldSkipCombine || previousResult !== newResult) notifyManager.batch(() => {
+        this.listeners.forEach((listener) => {
+          listener(this.#result);
         });
-      }
+      });
     }
   }
 };
 
 // node_modules/@tanstack/query-core/build/modern/queryCache.js
 var QueryCache = class extends Subscribable {
+  #queries;
   constructor(config = {}) {
     super();
     this.config = config;
     this.#queries = /* @__PURE__ */ new Map();
   }
-  #queries;
+  /**
+  * Returns the existing `Query` instance for the given options' `queryKey`/`queryHash`, or
+  * builds and adds a new one to the cache if none exists yet. Used by framework adapters and
+  * plugins (e.g. broadcast/persistence) that need to get-or-create a `Query` directly, bypassing
+  * the reactive `QueryObserver` machinery.
+  * @param client - The client the query belongs to, used to default its options.
+  * @param options - The query options, including the `queryKey`. A new query is created with the
+  * options defaulted by {@link QueryClient#defaultQueryOptions}.
+  * @param state - The initial state of a newly created query, e.g. when hydrating. Ignored if the
+  * query already exists.
+  * @returns The existing or newly created query.
+  * @example
+  * ```ts
+  * const queryCache = queryClient.getQueryCache()
+  *
+  * const query = queryCache.build(queryClient, {
+  *   queryKey: ['posts'],
+  *   queryFn: fetchPosts,
+  * })
+  * ```
+  */
   build(client, options, state) {
     const queryKey = options.queryKey;
     const queryHash = options.queryHash ?? hashQueryKeyByOptions(queryKey, options);
@@ -2733,6 +3182,12 @@ var QueryCache = class extends Subscribable {
     }
     return query;
   }
+  /**
+  * Adds a query to the cache.
+  * @internal
+  * @param query - The query to add. If a query with the same hash is already cached, nothing
+  * happens.
+  */
   add(query) {
     if (!this.#queries.has(query.queryHash)) {
       this.#queries.set(query.queryHash, query);
@@ -2742,16 +3197,41 @@ var QueryCache = class extends Subscribable {
       });
     }
   }
+  /**
+  * Destroys the given `Query` and removes it from the cache, notifying subscribers with a
+  * `'removed'` event. A no-op if the query is no longer the one currently stored under its hash
+  * (e.g. it was already replaced). Used by plugins (e.g. the broadcast client) that mirror
+  * removals across `QueryCache` instances.
+  * @param query - The query to remove.
+  * @example
+  * ```ts
+  * const queryCache = queryClient.getQueryCache()
+  * const query = queryCache.find({ queryKey: ['posts'] })
+  *
+  * if (query) {
+  *   queryCache.remove(query)
+  * }
+  * ```
+  */
   remove(query) {
-    const queryInMap = this.#queries.get(query.queryHash);
-    if (queryInMap) {
+    if (this.#queries.get(query.queryHash) === query) {
       query.destroy();
-      if (queryInMap === query) {
-        this.#queries.delete(query.queryHash);
-      }
-      this.notify({ type: "removed", query });
+      this.#queries.delete(query.queryHash);
+      this.notify({
+        type: "removed",
+        query
+      });
     }
   }
+  /**
+  * Removes all queries from the cache.
+  * @example
+  * ```ts
+  * const queryCache = queryClient.getQueryCache()
+  *
+  * queryCache.clear()
+  * ```
+  */
   clear() {
     notifyManager.batch(() => {
       this.getAll().forEach((query) => {
@@ -2759,22 +3239,89 @@ var QueryCache = class extends Subscribable {
       });
     });
   }
+  /**
+  * Returns the `Query` instance stored under the given `queryHash`, or `undefined` if none
+  * exists. Unlike {@link QueryCache#find}, this looks up by the already-computed hash rather
+  * than by `QueryFilters`. Used by plugins (e.g. broadcast/hydration) that already have a hash
+  * to look up directly.
+  * @param queryHash - The hash of the query to look up.
+  * @returns The query stored under the hash, or `undefined`.
+  * @example
+  * ```ts
+  * const queryCache = queryClient.getQueryCache()
+  * const queryHash = hashKey(['posts'])
+  *
+  * const query = queryCache.get(queryHash)
+  * ```
+  */
   get(queryHash) {
     return this.#queries.get(queryHash);
   }
+  /**
+  * Returns all queries within the cache.
+  * @returns Every query in the cache.
+  * @example
+  * ```ts
+  * const queryCache = queryClient.getQueryCache()
+  *
+  * const queries = queryCache.getAll()
+  * ```
+  */
   getAll() {
     return [...this.#queries.values()];
   }
+  /**
+  * A slightly more advanced method that can be used to get an existing query instance from the
+  * cache. This instance not only contains all the state for the query, but all of the instances,
+  * and underlying guts of the query as well. If the query does not exist, `undefined` is
+  * returned.
+  *
+  * This is not typically needed for most applications, but can come in handy when needing more
+  * information about a query in rare scenarios (e.g. looking at `query.state.dataUpdatedAt` to
+  * decide whether a query is fresh enough to be used as an initial value).
+  * @param filters - The filters to match, including the required `queryKey`. `exact` defaults to
+  * `true`.
+  * @returns The first matching query, or `undefined`.
+  * @see {@link QueryCache#findAll}
+  * @example
+  * ```ts
+  * const queryCache = queryClient.getQueryCache()
+  *
+  * const query = queryCache.find({ queryKey: ['posts'] })
+  * ```
+  */
   find(filters) {
-    const defaultedFilters = { exact: true, ...filters };
-    return this.getAll().find(
-      (query) => matchQuery(defaultedFilters, query)
-    );
+    const defaultedFilters = {
+      exact: true,
+      ...filters
+    };
+    return this.getAll().find((query) => matchQuery(defaultedFilters, query));
   }
+  /**
+  * An even more advanced method that can be used to get existing query instances from the cache
+  * that partially match a query key. If no queries match, an empty array is returned.
+  *
+  * This is not typically needed for most applications, but can come in handy when needing more
+  * information about queries in rare scenarios.
+  * @param filters - The filters to match. Without filters, every query is returned.
+  * @returns The matching queries.
+  * @see {@link QueryCache#find}
+  * @example
+  * ```ts
+  * const queryCache = queryClient.getQueryCache()
+  *
+  * const queries = queryCache.findAll({ queryKey: ['posts'] })
+  * ```
+  */
   findAll(filters = {}) {
     const queries = this.getAll();
     return Object.keys(filters).length > 0 ? queries.filter((query) => matchQuery(filters, query)) : queries;
   }
+  /**
+  * Notifies every cache listener of an event, in one batch.
+  * @internal
+  * @param event - The event passed to every listener.
+  */
   notify(event) {
     notifyManager.batch(() => {
       this.listeners.forEach((listener) => {
@@ -2782,6 +3329,10 @@ var QueryCache = class extends Subscribable {
       });
     });
   }
+  /**
+  * Calls {@link Query#onFocus} on every cached query, in one batch.
+  * @internal
+  */
   onFocus() {
     notifyManager.batch(() => {
       this.getAll().forEach((query) => {
@@ -2789,6 +3340,10 @@ var QueryCache = class extends Subscribable {
       });
     });
   }
+  /**
+  * Calls {@link Query#onOnline} on every cached query, in one batch.
+  * @internal
+  */
   onOnline() {
     notifyManager.batch(() => {
       this.getAll().forEach((query) => {
@@ -2816,6 +3371,12 @@ var QueryClient = class {
     this.#mutationDefaults = /* @__PURE__ */ new Map();
     this.#mountCount = 0;
   }
+  /**
+  * Called by a framework adapter's `QueryClientProvider`-equivalent when it mounts, to start
+  * listening for focus/online events and resume paused mutations. Ref-counted via an internal
+  * mount count, so nested or multiple providers sharing the same `QueryClient` don't tear down
+  * the shared listeners until the last one unmounts.
+  */
   mount() {
     this.#mountCount++;
     if (this.#mountCount !== 1) return;
@@ -2832,6 +3393,11 @@ var QueryClient = class {
       }
     });
   }
+  /**
+  * The inverse of {@link QueryClient#mount} — called by a framework adapter's
+  * `QueryClientProvider`-equivalent when it unmounts. Only tears down the focus/online
+  * listeners once the mount count returns to `0`.
+  */
   unmount() {
     this.#mountCount--;
     if (this.#mountCount !== 0) return;
@@ -2840,67 +3406,180 @@ var QueryClient = class {
     this.#unsubscribeOnline?.();
     this.#unsubscribeOnline = void 0;
   }
+  /**
+  * Returns the number of queries in the cache that are currently fetching, optionally
+  * matching a set of filters. This includes background-fetching, loading new pages, and
+  * loading more infinite query results.
+  * @param filters - Narrows down which fetching queries are counted. Without filters, every
+  * fetching query is counted.
+  * @returns The number of matching queries whose `fetchStatus` is `'fetching'`.
+  * @example
+  * ```ts
+  * if (queryClient.isFetching()) {
+  *   console.log('At least one query is fetching!')
+  * }
+  * ```
+  */
   isFetching(filters) {
-    return this.#queryCache.findAll({ ...filters, fetchStatus: "fetching" }).length;
-  }
-  isMutating(filters) {
-    return this.#mutationCache.findAll({ ...filters, status: "pending" }).length;
+    return this.#queryCache.findAll({
+      ...filters,
+      fetchStatus: "fetching"
+    }).length;
   }
   /**
-   * Imperative (non-reactive) way to retrieve data for a QueryKey.
-   * Should only be used in callbacks or functions where reading the latest data is necessary, e.g. for optimistic updates.
-   *
-   * Hint: Do not use this function inside a component, because it won't receive updates.
-   * Use `useQuery` to create a `QueryObserver` that subscribes to changes.
-   */
+  * Returns the number of mutations in the cache that are currently pending, optionally
+  * matching a set of filters.
+  * @param filters - Narrows down which pending mutations are counted. Without filters, every
+  * pending mutation is counted.
+  * @returns The number of matching mutations whose `status` is `'pending'`.
+  * @example
+  * ```ts
+  * if (queryClient.isMutating()) {
+  *   console.log('At least one mutation is pending!')
+  * }
+  * ```
+  */
+  isMutating(filters) {
+    return this.#mutationCache.findAll({
+      ...filters,
+      status: "pending"
+    }).length;
+  }
+  /**
+  * Imperative (non-reactive) way to retrieve data for a QueryKey.
+  * Should only be used in callbacks or functions where reading the latest data is necessary, e.g. for optimistic updates.
+  *
+  * Hint: Do not use this function inside a component, because it won't receive updates.
+  * Use `useQuery` to create a `QueryObserver` that subscribes to changes.
+  * @param queryKey - The query key of the query to read.
+  * @returns The cached data for the query, or `undefined` if no query with this key has been observed yet.
+  * @see {@link QueryClient#getQueriesData}
+  */
   getQueryData(queryKey) {
     const options = this.defaultQueryOptions({ queryKey });
     return this.#queryCache.get(options.queryHash)?.state.data;
   }
+  /**
+  * Returns the cached data of a query, or fetches it if there is none. With `revalidateIfStale`,
+  * stale cached data is also refetched in the background.
+  * @param options - The query options. If the query has no cached data yet, it is fetched with
+  * these options.
+  * @returns A promise that resolves to the cached data, or to the fetched data if nothing was
+  * cached yet.
+  * @deprecated Use queryClient.query({ ...options, staleTime: 'static' }) instead. This method will be removed in the next major version.
+  */
   ensureQueryData(options) {
     const defaultedOptions = this.defaultQueryOptions(options);
     const query = this.#queryCache.build(this, defaultedOptions);
     const cachedData = query.state.data;
-    if (cachedData === void 0) {
-      return this.fetchQuery(options);
-    }
-    if (options.revalidateIfStale && query.isStaleByTime(resolveStaleTime(defaultedOptions.staleTime, query))) {
-      void this.prefetchQuery(defaultedOptions);
-    }
+    if (cachedData === void 0) return this.fetchQuery(options);
+    if (options.revalidateIfStale && query.isStaleByTime(resolveQueryValue(defaultedOptions.staleTime, query))) this.prefetchQuery(defaultedOptions);
     return Promise.resolve(cachedData);
   }
+  /**
+  * Imperative (non-reactive) way to retrieve the cached data of multiple queries at once.
+  * Only queries matching the given filters are returned; if none match, an empty array is
+  * returned.
+  *
+  * Because the matched queries can hold data of different shapes (e.g. a broad filter can match
+  * queries with unrelated data types), the `TQueryFnData` generic defaults to `unknown` rather
+  * than being inferred. Passing a more specific type is a convenience for call sites that know
+  * every matched query holds the same shape — it is not checked against the actual cache
+  * contents.
+  * @param filters - The filters that select which queries to read.
+  * @returns An array of query key and data pairs. The data is `undefined` for a query with no cached data.
+  * @see {@link QueryClient#getQueryData}
+  * @example
+  * ```ts
+  * const data = queryClient.getQueriesData({ queryKey: ['posts'] })
+  * ```
+  */
   getQueriesData(filters) {
     return this.#queryCache.findAll(filters).map(({ queryKey, state }) => {
-      const data = state.data;
-      return [queryKey, data];
+      return [queryKey, state.data];
     });
   }
+  /**
+  * Synchronous way to immediately update a query's cached data. If the updater (or the value
+  * passed) resolves to `undefined`, the cache is left untouched and no query is created;
+  * otherwise, if the query does not exist yet, it will be created. To update multiple queries
+  * at once by partially matching query keys, use {@link QueryClient#setQueriesData} instead.
+  *
+  * Updates must be performed immutably: do not mutate `oldData`, or data previously retrieved
+  * via {@link QueryClient#getQueryData}, in place.
+  * @param queryKey - The query key to set data for.
+  * @param updater - Either the new data, or a function that receives the current data (which
+  * may be `undefined`) and returns the new data. The new data can be `null` if the query data
+  * type includes `null`.
+  * @param options - Set `updatedAt` to override the timestamp the written data is recorded with.
+  * @returns The data that was written, or `undefined` if the updater returned `undefined` — in that case
+  * the write is skipped and the cache is left unchanged.
+  * @example
+  * ```ts
+  * queryClient.setQueryData(['posts'], newPosts)
+  *
+  * // Or, using an updater function that receives the current data:
+  * queryClient.setQueryData(['posts'], (oldPosts) => [...oldPosts, newPost])
+  * ```
+  */
   setQueryData(queryKey, updater, options) {
     const defaultedOptions = this.defaultQueryOptions({ queryKey });
-    const query = this.#queryCache.get(
-      defaultedOptions.queryHash
-    );
-    const prevData = query?.state.data;
+    const prevData = this.#queryCache.get(defaultedOptions.queryHash)?.state.data;
     const data = functionalUpdate(updater, prevData);
-    if (data === void 0) {
-      return void 0;
-    }
-    return this.#queryCache.build(this, defaultedOptions).setData(data, { ...options, manual: true });
+    if (data === void 0) return;
+    return this.#queryCache.build(this, defaultedOptions).setData(data, {
+      ...options,
+      manual: true
+    });
   }
+  /**
+  * Synchronous way to immediately update the cached data of multiple queries at once, using
+  * filters or partial query key matching. Only queries that already exist and match the given
+  * filters are updated; no new cache entries are created. Internally this calls
+  * {@link QueryClient#setQueryData} for each matching query.
+  * @param filters - The filters that select which existing queries to update.
+  * @param updater - Either the new data, or a function that receives each matched query's current
+  * data (which may be `undefined`) and returns the new data.
+  * @param options - Set `updatedAt` to override the timestamp the written data is recorded with.
+  * @returns One `[queryKey, data]` tuple per matched query, in the same shape and with the same
+  * `undefined` case as {@link QueryClient#setQueryData}.
+  * @example
+  * ```ts
+  * queryClient.setQueriesData({ queryKey: ['posts'] }, (oldPosts) =>
+  *   oldPosts ? oldPosts.filter((post) => post.id !== deletedId) : oldPosts,
+  * )
+  * ```
+  */
   setQueriesData(filters, updater, options) {
-    return notifyManager.batch(
-      () => this.#queryCache.findAll(filters).map(({ queryKey }) => [
-        queryKey,
-        this.setQueryData(queryKey, updater, options)
-      ])
-    );
+    return notifyManager.batch(() => this.#queryCache.findAll(filters).map(({ queryKey }) => [queryKey, this.setQueryData(queryKey, updater, options)]));
   }
+  /**
+  * Imperative (non-reactive) way to retrieve an existing query's state. If the query does not
+  * exist, `undefined` is returned.
+  * @param queryKey - The query key of the query to read.
+  * @returns The query's state, or `undefined` if no query with this key exists.
+  * @example
+  * ```ts
+  * const state = queryClient.getQueryState(['posts'])
+  * console.log(state?.dataUpdatedAt)
+  * ```
+  */
   getQueryState(queryKey) {
     const options = this.defaultQueryOptions({ queryKey });
-    return this.#queryCache.get(
-      options.queryHash
-    )?.state;
+    return this.#queryCache.get(options.queryHash)?.state;
   }
+  /**
+  * Removes queries from the cache that match the given filters. Unlike
+  * {@link QueryClient#invalidateQueries} or {@link QueryClient#refetchQueries}, this removes
+  * matching queries from the cache instead of refetching them. Without filters, every query in
+  * the cache is removed.
+  * @param filters - The filters that select which queries to remove. Without filters, every query
+  * is removed.
+  * @example
+  * ```ts
+  * queryClient.removeQueries({ queryKey: ['posts'], exact: true })
+  * ```
+  */
   removeQueries(filters) {
     const queryCache = this.#queryCache;
     notifyManager.batch(() => {
@@ -2909,169 +3588,454 @@ var QueryClient = class {
       });
     });
   }
+  /**
+  * Resets queries matching the given filters back to their initial state (e.g. any
+  * `initialData`), notifying subscribers rather than removing them. Active queries among the
+  * matched set are then refetched, and the returned promise resolves once that refetch settles.
+  * @param filters - The filters that select which queries to reset. Without filters, every query
+  * is reset.
+  * @param options - Passed to the refetch of the active matched queries, e.g. `cancelRefetch` and
+  * `throwOnError`.
+  * @returns A promise that resolves once the refetch of the active matched queries settles.
+  * @example
+  * ```ts
+  * await queryClient.resetQueries({ queryKey: ['posts'], exact: true })
+  * ```
+  */
   resetQueries(filters, options) {
     const queryCache = this.#queryCache;
     return notifyManager.batch(() => {
-      queryCache.findAll(filters).forEach((query) => {
+      const matched = queryCache.findAll(filters);
+      const queriesToRefetch = new Set(matched);
+      matched.forEach((query) => {
         query.reset();
       });
-      return this.refetchQueries(
-        {
-          type: "active",
-          ...filters
-        },
-        options
-      );
+      return this.refetchQueries({
+        type: "active",
+        predicate: (query) => queriesToRefetch.has(query)
+      }, options);
     });
   }
+  /**
+  * Cancels outgoing fetches for queries matching the given filters. Most useful when performing
+  * optimistic updates, since any outgoing refetch that resolves afterwards would otherwise
+  * overwrite the optimistic update. By default (`revert: true`), a cancelled query's data is
+  * reverted to its state before the outgoing fetch started.
+  *
+  * The returned promise never rejects, even if individual cancellations fail.
+  * @param filters - The filters that select which queries to cancel. Without filters, every query
+  * is cancelled.
+  * @param cancelOptions - Passed to each matched query's cancellation. `revert` defaults to
+  * `true`.
+  * @returns A promise that resolves once every cancellation has settled.
+  * @example
+  * ```ts
+  * await queryClient.cancelQueries({ queryKey: ['posts'], exact: true })
+  * ```
+  */
   cancelQueries(filters, cancelOptions = {}) {
-    const defaultedCancelOptions = { revert: true, ...cancelOptions };
-    const promises = notifyManager.batch(
-      () => this.#queryCache.findAll(filters).map((query) => query.cancel(defaultedCancelOptions))
-    );
+    const defaultedCancelOptions = {
+      revert: true,
+      ...cancelOptions
+    };
+    const promises = notifyManager.batch(() => this.#queryCache.findAll(filters).map((query) => query.cancel(defaultedCancelOptions)));
     return Promise.all(promises).then(noop).catch(noop);
   }
+  /**
+  * Marks queries matching the given filters as invalidated. Unlike
+  * {@link QueryClient#removeQueries}, invalidated queries stay in the cache.
+  *
+  * Unless `filters.refetchType` is `'none'`, matching queries are then refetched via
+  * {@link QueryClient#refetchQueries}, using `filters.refetchType` if set, otherwise
+  * `filters.type`, otherwise `'active'`.
+  * @param filters - The filters that select which queries to invalidate, plus `refetchType` to
+  * control which of them to refetch afterwards. Without filters, every query is invalidated.
+  * @param options - Passed to {@link QueryClient#refetchQueries}, e.g. `cancelRefetch` and
+  * `throwOnError`.
+  * @returns A promise that resolves once the refetch settles, or immediately if `refetchType` is
+  * `'none'`.
+  * @example
+  * ```ts
+  * await queryClient.invalidateQueries({ queryKey: ['posts'], refetchType: 'active' })
+  * ```
+  */
   invalidateQueries(filters, options = {}) {
     return notifyManager.batch(() => {
       this.#queryCache.findAll(filters).forEach((query) => {
         query.invalidate();
       });
-      if (filters?.refetchType === "none") {
-        return Promise.resolve();
-      }
-      return this.refetchQueries(
-        {
-          ...filters,
-          type: filters?.refetchType ?? filters?.type ?? "active"
-        },
-        options
-      );
+      if (filters?.refetchType === "none") return Promise.resolve();
+      return this.refetchQueries({
+        ...filters,
+        type: filters?.refetchType ?? filters?.type ?? "active"
+      }, options);
     });
   }
+  /**
+  * Refetches queries matching the given filters, regardless of whether they are stale. Without
+  * filters, every query in the cache is refetched. Queries that are disabled, or static (only
+  * have observers with a static `staleTime`), are never refetched.
+  *
+  * By default (`cancelRefetch: true`), a currently running fetch is cancelled before the new
+  * one starts. The returned promise does not reject on individual query failures unless
+  * `throwOnError` is `true`.
+  *
+  * Initially paused fetches do not delay the returned promise. Their later errors are handled
+  * even when `throwOnError` is `true`.
+  * @param filters - The filters that select which queries to refetch. Without filters, every query
+  * in the cache is included.
+  * @param options - Set `cancelRefetch` to `false` to keep a running fetch instead of cancelling
+  * it, and `throwOnError` to `true` to reject when a refetch that was not initially paused fails.
+  * @returns A promise that resolves once all matching refetches that were not initially paused
+  * have settled.
+  * @example
+  * ```ts
+  * // refetch all active queries partially matching a query key:
+  * await queryClient.refetchQueries({ queryKey: ['posts'], type: 'active' })
+  * ```
+  */
   refetchQueries(filters, options = {}) {
     const fetchOptions = {
       ...options,
       cancelRefetch: options.cancelRefetch ?? true
     };
-    const promises = notifyManager.batch(
-      () => this.#queryCache.findAll(filters).filter((query) => !query.isDisabled() && !query.isStatic()).map((query) => {
-        let promise = query.fetch(void 0, fetchOptions);
-        if (!fetchOptions.throwOnError) {
-          promise = promise.catch(noop);
-        }
-        return query.state.fetchStatus === "paused" ? Promise.resolve() : promise;
-      })
-    );
+    const promises = notifyManager.batch(() => this.#queryCache.findAll(filters).filter((query) => !query.isDisabled() && !query.isStatic()).map((query) => {
+      let promise = query.fetch(void 0, fetchOptions);
+      const isPaused = query.state.fetchStatus === "paused";
+      if (!fetchOptions.throwOnError || isPaused) promise = promise.catch(noop);
+      return isPaused ? Promise.resolve() : promise;
+    }));
     return Promise.all(promises).then(noop);
   }
+  /**
+  * Asynchronous method to fetch and cache a query, resolving with the data or throwing with
+  * the error.
+  *
+  * If the query already exists in the cache and its data is not stale (per the given
+  * `staleTime`), the cached data is returned without fetching. Otherwise, the query is fetched
+  * and the promise resolves once the fetch settles. If a `select` function is provided, it is
+  * applied to the data in both cases (cached or freshly fetched) before it is returned.
+  *
+  * Unlike a reactive observer, retries are disabled by default here (`retry: false`) unless
+  * explicitly configured, since there is no component to catch a thrown error and retry through
+  * re-render.
+  *
+  * The accepted options are `QueryObserverOptions` minus the fields that only make sense for a
+  * reactive observer — `enabled`, `refetchInterval`, `refetchIntervalInBackground`,
+  * `refetchOnWindowFocus`, `refetchOnReconnect`, `refetchOnMount`, `retryOnMount`,
+  * `notifyOnChangeProps`, `throwOnError`, `suspense`, and `placeholderData` are not part of this
+  * method's options.
+  *
+  * This method replaces the deprecated `fetchQuery`, and — combined with
+  * `{ staleTime: 'static' }` — the deprecated `ensureQueryData`.
+  * @param options - The query options, including the `queryKey` and the `queryFn` used if the
+  * query needs to fetch.
+  * @returns A promise that resolves to the data, or to the result of `select` if provided. It
+  * rejects with the error from the fetch or from `select`.
+  * @example
+  * ```ts
+  * try {
+  *   const data = await queryClient.query({ queryKey, queryFn, staleTime: 10000 })
+  * } catch (error) {
+  *   console.log(error)
+  * }
+  * ```
+  */
+  async query(options) {
+    const defaultedOptions = this.defaultQueryOptions(options);
+    if (defaultedOptions.retry === void 0) defaultedOptions.retry = false;
+    const query = this.#queryCache.build(this, defaultedOptions);
+    const queryData = query.isStaleByTime(resolveQueryValue(defaultedOptions.staleTime, query)) ? await query.fetch(defaultedOptions) : query.state.data;
+    const select = defaultedOptions.select;
+    if (select) return select(queryData);
+    return queryData;
+  }
+  /**
+  * Fetches and caches a query, or returns its cached data if it isn't stale. Unlike in observers,
+  * the fetch isn't retried unless `retry` is set.
+  * @param options - The query options, including the `queryKey` and the `queryFn` used if the
+  * query needs to fetch.
+  * @returns A promise that resolves to the cached or fetched data, or rejects with the fetch
+  * error.
+  * @deprecated Use queryClient.query(options) instead. This method will be removed in the next major version.
+  */
   fetchQuery(options) {
     const defaultedOptions = this.defaultQueryOptions(options);
-    if (defaultedOptions.retry === void 0) {
-      defaultedOptions.retry = false;
-    }
+    if (defaultedOptions.retry === void 0) defaultedOptions.retry = false;
     const query = this.#queryCache.build(this, defaultedOptions);
-    return query.isStaleByTime(
-      resolveStaleTime(defaultedOptions.staleTime, query)
-    ) ? query.fetch(defaultedOptions) : Promise.resolve(query.state.data);
+    return query.isStaleByTime(resolveQueryValue(defaultedOptions.staleTime, query)) ? query.fetch(defaultedOptions) : Promise.resolve(query.state.data);
   }
+  /**
+  * Fetches and caches a query like {@link QueryClient#fetchQuery}, but ignores the result and any
+  * error.
+  * @param options - The query options, including the `queryKey` and the `queryFn` used if the
+  * query needs to fetch.
+  * @returns A promise that resolves once the fetch settles. It never rejects.
+  * @deprecated Use queryClient.query(options) instead. You can swallow errors with `.catch(noop)`. This method will be removed in the next major version.
+  */
   prefetchQuery(options) {
     return this.fetchQuery(options).then(noop).catch(noop);
   }
+  /**
+  * Asynchronous method to fetch and cache an infinite query, resolving with an
+  * {@link InfiniteData} object or throwing with the error.
+  *
+  * Requires `initialPageParam` and `getNextPageParam`. Use `pages` to specify how many
+  * pages to fetch. If you omit `pages`, the client fetches up to the number of cached
+  * pages, or one page if the cache has no pages.
+  *
+  * This method replaces the deprecated `fetchInfiniteQuery`, and — combined with
+  * `{ staleTime: 'static' }` — the deprecated `ensureInfiniteQueryData`.
+  * @param options - The query to fetch and the options that control which pages to fetch.
+  * @returns A promise that resolves to the {@link InfiniteData}, or to the result of `select` if
+  * provided. It rejects with the error from the fetch or from `select`.
+  * @example
+  * ```ts
+  * try {
+  *   const data = await queryClient.infiniteQuery({
+  *     queryKey,
+  *     queryFn,
+  *     initialPageParam: 0,
+  *     getNextPageParam: (lastPage) => lastPage.nextCursor,
+  *   })
+  *   console.log(data.pages)
+  * } catch (error) {
+  *   console.log(error)
+  * }
+  * ```
+  */
+  infiniteQuery(options) {
+    options._type = "infinite";
+    return this.query(options);
+  }
+  /**
+  * Fetches and caches an infinite query, or returns its cached data if it isn't stale.
+  * @param options - The infinite query options, including `initialPageParam` and `getNextPageParam`.
+  * @returns A promise that resolves to the cached or fetched {@link InfiniteData}, or rejects with
+  * the fetch error.
+  * @deprecated Use queryClient.infiniteQuery(options) instead. This method will be removed in the next major version.
+  */
   fetchInfiniteQuery(options) {
     options._type = "infinite";
     return this.fetchQuery(options);
   }
+  /**
+  * Fetches and caches an infinite query like {@link QueryClient#fetchInfiniteQuery}, but ignores
+  * the result and any error.
+  * @param options - The infinite query options, including `initialPageParam` and `getNextPageParam`.
+  * @returns A promise that resolves once the fetch settles. It never rejects.
+  * @deprecated Use queryClient.infiniteQuery(options) instead. You can swallow errors with `.catch(noop)`. This method will be removed in the next major version.
+  */
   prefetchInfiniteQuery(options) {
     return this.fetchInfiniteQuery(options).then(noop).catch(noop);
   }
+  /**
+  * Returns the cached data of an infinite query, or fetches it if there is none. With
+  * `revalidateIfStale`, stale cached data is also refetched in the background.
+  * @param options - The infinite query options, including `initialPageParam` and `getNextPageParam`.
+  * @returns A promise that resolves to the cached {@link InfiniteData}, or to the fetched data if
+  * nothing was cached yet.
+  * @deprecated Use queryClient.infiniteQuery({ ...options, staleTime: 'static' }) instead. This method will be removed in the next major version.
+  */
   ensureInfiniteQueryData(options) {
     options._type = "infinite";
     return this.ensureQueryData(options);
   }
+  /**
+  * Resumes mutations that were paused because there was no network connection. Does nothing
+  * (resolving immediately) if the client is currently offline.
+  * @returns A promise that resolves once the resumed mutations have settled.
+  * @example
+  * ```ts
+  * import { QueryClient } from '@tanstack/query-core'
+  *
+  * const queryClient = new QueryClient()
+  * await queryClient.resumePausedMutations()
+  * ```
+  */
   resumePausedMutations() {
-    if (onlineManager.isOnline()) {
-      return this.#mutationCache.resumePausedMutations();
-    }
+    if (onlineManager.isOnline()) return this.#mutationCache.resumePausedMutations();
     return Promise.resolve();
   }
+  /**
+  * Returns the query cache this client is connected to.
+  * @returns The {@link QueryCache} instance.
+  * @example
+  * ```ts
+  * import { QueryClient } from '@tanstack/query-core'
+  *
+  * const queryClient = new QueryClient()
+  * const queryCache = queryClient.getQueryCache()
+  * const queries = queryCache.findAll({ queryKey: ['posts'] })
+  * ```
+  */
   getQueryCache() {
     return this.#queryCache;
   }
+  /**
+  * Returns the mutation cache this client is connected to.
+  * @returns The {@link MutationCache} instance.
+  * @example
+  * ```ts
+  * import { QueryClient } from '@tanstack/query-core'
+  *
+  * const queryClient = new QueryClient()
+  * const mutationCache = queryClient.getMutationCache()
+  * const mutations = mutationCache.findAll({ status: 'pending' })
+  * ```
+  */
   getMutationCache() {
     return this.#mutationCache;
   }
+  /**
+  * Returns the default options that were set when creating the client, or via
+  * {@link QueryClient#setDefaultOptions}.
+  * @returns The client's current default options.
+  * @example
+  * ```ts
+  * import { QueryClient } from '@tanstack/query-core'
+  *
+  * const queryClient = new QueryClient()
+  * const defaultOptions = queryClient.getDefaultOptions()
+  * ```
+  */
   getDefaultOptions() {
     return this.#defaultOptions;
   }
+  /**
+  * Dynamically sets the default options for this client, overwriting any previously defined
+  * default options.
+  * @param options - The new default options for queries and mutations.
+  * @see {@link QueryClient#getDefaultOptions}
+  * @example
+  * ```ts
+  * import { QueryClient } from '@tanstack/query-core'
+  *
+  * const queryClient = new QueryClient()
+  * queryClient.setDefaultOptions({
+  *   queries: {
+  *     staleTime: Infinity,
+  *   },
+  * })
+  * ```
+  */
   setDefaultOptions(options) {
     this.#defaultOptions = options;
   }
+  /**
+  * Sets default options for queries whose query key partially matches the given `queryKey`.
+  *
+  * If several registered query defaults match a given query key, they are merged together in
+  * registration order by {@link QueryClient#getQueryDefaults}, so register defaults from the
+  * most generic key to the least generic one — more specific defaults should be registered
+  * after more generic ones so they take precedence.
+  * @param queryKey - The query key that query keys are partially matched against.
+  * @param options - The default options applied to matching queries.
+  * @example
+  * ```ts
+  * queryClient.setQueryDefaults(['posts'], { queryFn: fetchPosts })
+  *
+  * await queryClient.query({ queryKey: ['posts'] })
+  * ```
+  */
   setQueryDefaults(queryKey, options) {
     this.#queryDefaults.set(hashKey(queryKey), {
       queryKey,
       defaultOptions: options
     });
   }
+  /**
+  * Returns the default options registered for queries whose query key partially matches the
+  * given `queryKey`, via {@link QueryClient#setQueryDefaults}. If multiple registered defaults
+  * match, they are merged together in registration order.
+  * @param queryKey - The query key to look up registered defaults for.
+  * @returns The merged default options of every registration that matches, or an empty object if
+  * none match.
+  * @example
+  * ```ts
+  * const defaultOptions = queryClient.getQueryDefaults(['posts'])
+  * ```
+  */
   getQueryDefaults(queryKey) {
     const defaults = [...this.#queryDefaults.values()];
     const result = {};
     defaults.forEach((queryDefault) => {
-      if (partialMatchKey(queryKey, queryDefault.queryKey)) {
-        Object.assign(result, queryDefault.defaultOptions);
-      }
+      if (partialMatchKey(queryKey, queryDefault.queryKey)) Object.assign(result, queryDefault.defaultOptions);
     });
     return result;
   }
+  /**
+  * Sets default options for mutations whose mutation key partially matches the given
+  * `mutationKey`. As with {@link QueryClient#setQueryDefaults}, the order of registration
+  * matters when several registered defaults match the same mutation key.
+  * @param mutationKey - The mutation key that mutation keys are partially matched against.
+  * @param options - The default options applied to matching mutations.
+  * @see {@link QueryClient#getMutationDefaults}
+  * @example
+  * ```ts
+  * queryClient.setMutationDefaults(['addPost'], { mutationFn: addPost })
+  * ```
+  */
   setMutationDefaults(mutationKey, options) {
     this.#mutationDefaults.set(hashKey(mutationKey), {
       mutationKey,
       defaultOptions: options
     });
   }
+  /**
+  * Returns the default options registered for mutations whose mutation key partially matches
+  * the given `mutationKey`, via {@link QueryClient#setMutationDefaults}. If multiple registered
+  * defaults match, they are merged together in registration order.
+  * @param mutationKey - The mutation key to look up registered defaults for.
+  * @returns The merged default options of every registration that matches, or an empty object if
+  * none match.
+  * @example
+  * ```ts
+  * const defaultOptions = queryClient.getMutationDefaults(['addPost'])
+  * ```
+  */
   getMutationDefaults(mutationKey) {
     const defaults = [...this.#mutationDefaults.values()];
     const result = {};
     defaults.forEach((queryDefault) => {
-      if (partialMatchKey(mutationKey, queryDefault.mutationKey)) {
-        Object.assign(result, queryDefault.defaultOptions);
-      }
+      if (partialMatchKey(mutationKey, queryDefault.mutationKey)) Object.assign(result, queryDefault.defaultOptions);
     });
     return result;
   }
+  /**
+  * Called by framework adapters (e.g. inside `useQuery`) to resolve the options passed by the
+  * caller into their final, defaulted form: merging the client's own `defaultOptions.queries`,
+  * then `queryClient.setQueryDefaults` for the given `queryKey`, then the caller's options on
+  * top. A no-op if the options are already defaulted (`_defaulted: true`).
+  * @param options - The query options passed by the caller.
+  * @returns The defaulted options, with `queryHash` and dependent defaults (e.g.
+  * `refetchOnReconnect`) filled in.
+  */
   defaultQueryOptions(options) {
-    if (options._defaulted) {
-      return options;
-    }
+    if (options._defaulted) return options;
     const defaultedOptions = {
       ...this.#defaultOptions.queries,
       ...this.getQueryDefaults(options.queryKey),
       ...options,
       _defaulted: true
     };
-    if (!defaultedOptions.queryHash) {
-      defaultedOptions.queryHash = hashQueryKeyByOptions(
-        defaultedOptions.queryKey,
-        defaultedOptions
-      );
-    }
-    if (defaultedOptions.refetchOnReconnect === void 0) {
-      defaultedOptions.refetchOnReconnect = defaultedOptions.networkMode !== "always";
-    }
-    if (defaultedOptions.throwOnError === void 0) {
-      defaultedOptions.throwOnError = !!defaultedOptions.suspense;
-    }
-    if (!defaultedOptions.networkMode && defaultedOptions.persister) {
-      defaultedOptions.networkMode = "offlineFirst";
-    }
-    if (defaultedOptions.queryFn === skipToken) {
-      defaultedOptions.enabled = false;
-    }
+    if (!defaultedOptions.queryHash) defaultedOptions.queryHash = hashQueryKeyByOptions(defaultedOptions.queryKey, defaultedOptions);
+    if (defaultedOptions.refetchOnReconnect === void 0) defaultedOptions.refetchOnReconnect = defaultedOptions.networkMode !== "always";
+    if (defaultedOptions.throwOnError === void 0) defaultedOptions.throwOnError = !!defaultedOptions.suspense;
+    if (!defaultedOptions.networkMode && defaultedOptions.persister) defaultedOptions.networkMode = "offlineFirst";
+    if (defaultedOptions.queryFn === skipToken) defaultedOptions.enabled = false;
     return defaultedOptions;
   }
+  /**
+  * The mutation counterpart of {@link QueryClient#defaultQueryOptions}. Called by framework
+  * adapters (e.g. inside `useMutation`) to merge the client's `defaultOptions.mutations`, then
+  * `queryClient.setMutationDefaults` for the given `mutationKey`, then the caller's options on
+  * top. A no-op if the options are already defaulted (`_defaulted: true`).
+  * @param options - The mutation options passed by the caller.
+  * @returns The defaulted options.
+  */
   defaultMutationOptions(options) {
-    if (options?._defaulted) {
-      return options;
-    }
+    if (options?._defaulted) return options;
     return {
       ...this.#defaultOptions.mutations,
       ...options?.mutationKey && this.getMutationDefaults(options.mutationKey),
@@ -3079,6 +4043,18 @@ var QueryClient = class {
       _defaulted: true
     };
   }
+  /**
+  * Clears both the query cache and the mutation cache this client is connected to.
+  * This clears their garbage collection timers and cancels in-flight query fetches.
+  * Running mutations continue to execute.
+  * @example
+  * ```ts
+  * import { QueryClient } from '@tanstack/query-core'
+  *
+  * const queryClient = new QueryClient()
+  * queryClient.clear()
+  * ```
+  */
   clear() {
     this.#queryCache.clear();
     this.#mutationCache.clear();
@@ -3086,60 +4062,46 @@ var QueryClient = class {
 };
 
 // node_modules/@tanstack/query-core/build/modern/streamedQuery.js
-function streamedQuery({
-  streamFn,
-  refetchMode = "reset",
-  reducer = (items, chunk) => addToEnd(items, chunk),
-  initialValue = []
-}) {
+function streamedQuery({ streamFn, refetchMode = "reset", reducer = (items, chunk) => [...items, chunk], initialValue = [] }) {
   return async (context) => {
-    const query = context.client.getQueryCache().find({ queryKey: context.queryKey, exact: true });
+    const signal = context[fetchSignal];
+    if (signal?.aborted) return initialValue;
+    const query = context.client.getQueryCache().find({
+      queryKey: context.queryKey,
+      exact: true
+    });
     const isRefetch = !!query && query.isFetched();
-    if (isRefetch && refetchMode === "reset") {
-      query.setState({
-        ...query.resetState,
-        fetchStatus: "fetching"
-      });
-    }
+    if (isRefetch && refetchMode === "reset") query.setState({
+      ...query.resetState,
+      fetchStatus: "fetching"
+    });
     let result = initialValue;
     let cancelled = false;
-    const streamFnContext = addConsumeAwareSignal(
-      {
-        client: context.client,
-        meta: context.meta,
-        queryKey: context.queryKey,
-        pageParam: context.pageParam,
-        direction: context.direction
-      },
-      () => context.signal,
-      () => cancelled = true
-    );
+    const streamFnContext = addConsumeAwareSignal({
+      client: context.client,
+      meta: context.meta,
+      queryKey: context.queryKey,
+      pageParam: context.pageParam,
+      direction: context.direction
+    }, () => context.signal, () => cancelled = true, signal);
+    const isStreamInactive = () => cancelled || signal?.aborted === true;
     const stream = await streamFn(streamFnContext);
     const isReplaceRefetch = isRefetch && refetchMode === "replace";
     for await (const chunk of stream) {
-      if (cancelled) {
-        break;
-      }
-      if (isReplaceRefetch) {
-        result = reducer(result, chunk);
-      } else {
-        context.client.setQueryData(
-          context.queryKey,
-          (prev) => reducer(prev === void 0 ? initialValue : prev, chunk)
-        );
-      }
+      if (isStreamInactive()) break;
+      if (isReplaceRefetch) result = reducer(result, chunk);
+      else context.client.setQueryData(context.queryKey, (prev) => reducer(prev === void 0 ? initialValue : prev, chunk));
     }
-    if (isReplaceRefetch && !cancelled) {
-      context.client.setQueryData(context.queryKey, result);
-    }
-    return context.client.getQueryData(context.queryKey) ?? initialValue;
+    if (isReplaceRefetch && !isStreamInactive()) context.client.setQueryData(context.queryKey, result);
+    const data = context.client.getQueryData(context.queryKey);
+    return data === void 0 ? initialValue : data;
   };
 }
 
 // node_modules/@tanstack/query-core/build/modern/types.js
-var dataTagSymbol = /* @__PURE__ */ Symbol("dataTagSymbol");
-var dataTagErrorSymbol = /* @__PURE__ */ Symbol("dataTagErrorSymbol");
-var unsetMarker = /* @__PURE__ */ Symbol("unsetMarker");
+var dataTagSymbol = /* @__PURE__ */ Symbol();
+var dataTagErrorSymbol = /* @__PURE__ */ Symbol();
+var unsetMarker = /* @__PURE__ */ Symbol();
 export {
   CancelledError,
   InfiniteQueryObserver,
@@ -3157,6 +4119,7 @@ export {
   defaultShouldDehydrateMutation,
   defaultShouldDehydrateQuery,
   dehydrate,
+  dehydrateQuery,
   environmentManager,
   streamedQuery as experimental_streamedQuery,
   focusManager,
@@ -3174,6 +4137,7 @@ export {
   replaceEqualDeep,
   shouldThrowError,
   skipToken,
+  subscribeToSnapshot,
   timeoutManager,
   unsetMarker
 };

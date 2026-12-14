@@ -12,11 +12,12 @@ import (
 	"ptxt-nstr/internal/apprun"
 	"ptxt-nstr/internal/config"
 	"ptxt-nstr/internal/memlimit"
+	"ptxt-nstr/web"
 )
 
 func main() {
 	memlimit.ApplyDefaultFromEnv()
-	instance, err := apprun.Start(context.Background(), config.Load())
+	instance, err := apprun.Start(context.Background(), config.Load(), web.Assets())
 	if err != nil {
 		log.Fatal(err)
 	}

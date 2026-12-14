@@ -378,11 +378,12 @@ func TestPersonalizedThreadFragmentsDoNotDeferWoTFiltering(t *testing.T) {
 }
 
 func TestEffectiveThreadWoTEnabled(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/thread/x", nil)
-	if !effectiveThreadWoTEnabled(req, true) {
-		t.Fatal("expected global on")
-	}
-	if effectiveThreadWoTEnabled(req, false) {
-		t.Fatal("expected global off")
+	srv, _ := testServer(t)
+	root := &nostrx.Event{ID: strings.Repeat("a", 64)}
+	for _, enabled := range []bool{true, false} {
+		got := srv.applyThreadWoT(false, enabled, nil, root, root, "", nil, authorMembership{}, nil)
+		if got.Enabled != enabled || got.Deferred {
+			t.Fatalf("global on=%t: %+v", enabled, got)
+		}
 	}
 }

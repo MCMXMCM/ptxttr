@@ -15,10 +15,14 @@ import (
 	"ptxt-nstr/internal/config"
 	"ptxt-nstr/internal/nostrx"
 	"ptxt-nstr/internal/store"
+	templatesfs "ptxt-nstr/internal/templates"
+	staticfs "ptxt-nstr/web/static"
 
 	fnostr "fiatjaf.com/nostr"
 	"github.com/coder/websocket"
 )
+
+var testWebAssets = WebAssets{Templates: templatesfs.FS, Static: staticfs.FS, Version: staticfs.ReleaseVersion()}
 
 func fnostrToNostrxEvent(external fnostr.Event) nostrx.Event {
 	tags := make([][]string, 0, len(external.Tags))
@@ -68,7 +72,7 @@ func newTestServer(t *testing.T, opts testServerOptions) (*Server, *store.Store)
 		ViewerCrawlerEnabled:             false,
 		ServerMode:                       opts.serverMode,
 		ShareServerTransitionalFallbacks: !opts.disableTransitionalFallbacks,
-	}, st, nostrx.NewClient(nil, opts.relayTimeout))
+	}, st, nostrx.NewClient(nil, opts.relayTimeout), testWebAssets)
 	if err != nil {
 		t.Fatal(err)
 	}

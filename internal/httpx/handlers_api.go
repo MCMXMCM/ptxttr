@@ -712,8 +712,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, nil, httpError(err.Error(), http.StatusBadRequest))
 		return
 	}
-	s.hydrateDesktopPublishParticipantRelays(ctx, r, payload.Event)
-	relays := s.planPublishRelays(ctx, r, payload.Event, payload.Relays)
+	viewer := s.viewer(r)
+	s.hydrateDesktopPublishParticipantRelays(ctx, viewer, payload.Event)
+	relays := s.PlanPublishRelays(ctx, viewer, payload.Event, payload.Relays)
 	if len(relays) == 0 {
 		writeJSON(w, nil, httpError("at least one relay is required", http.StatusBadRequest))
 		return
@@ -862,8 +863,5 @@ func (s *Server) handleRelayInsightAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	relays := s.requestRelays(r)
 	sessionRelays := nostrx.NormalizeRelayList(nostrx.ParseRelayParams(relayParamsFromRequest(r)), nostrx.MaxRelays)
-	if !s.shareServerMode() && s.store.ShouldRefresh(r.Context(), "author", pubkey, 10*time.Minute) {
-		s.refreshAuthor(r.Context(), pubkey, relays)
-	}
-	writeJSON(w, s.buildRelayInsight(r.Context(), pubkey, relays, sessionRelays), nil)
+	writeJSON(w, s.Relays(r.Context(), Viewer{Pubkey: pubkey, Relays: relays}, sessionRelays), nil)
 }

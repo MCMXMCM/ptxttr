@@ -205,3 +205,19 @@ func waitOrFail(t *testing.T, wg *sync.WaitGroup, timeout time.Duration, label s
 		t.Fatalf("timed out after %s waiting for %s", timeout, label)
 	}
 }
+
+func TestInProcessForegroundActivity(t *testing.T) {
+	s := &Server{}
+	done := s.BeginForeground()
+	if !s.foregroundBusy() || !s.recentlyActive(time.Minute) {
+		t.Fatal("interactive read did not register as foreground work")
+	}
+	s.lastRequestAt.Store(time.Now().Add(-time.Second).UnixNano())
+	if !s.foregroundBusy() {
+		t.Fatal("in-flight read lost priority")
+	}
+	done()
+	if s.foregroundBusy() || !s.recentlyActive(time.Minute) {
+		t.Fatal("finished read should allow maintenance and keep the session active")
+	}
+}

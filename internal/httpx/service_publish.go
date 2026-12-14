@@ -2,7 +2,6 @@ package httpx
 
 import (
 	"context"
-	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -13,7 +12,7 @@ import (
 
 const maxRelayPreferenceHints = nostrx.MaxRelays * 3
 
-type relayInsightEntry struct {
+type RelayInsightEntry struct {
 	URL        string   `json:"url"`
 	Sources    []string `json:"sources,omitempty"`
 	Usage      string   `json:"usage"`
@@ -22,32 +21,32 @@ type relayInsightEntry struct {
 	LastError  string   `json:"last_error,omitempty"`
 }
 
-type relayInsightResponse struct {
+type RelayInsight struct {
 	PubKey                 string                   `json:"pubkey"`
 	PublishedEventID       string                   `json:"published_event_id,omitempty"`
 	PublishedCreated       int64                    `json:"published_created_at,omitempty"`
 	SessionRelays          []string                 `json:"session_relays"`
 	EffectiveDefaultRelays []string                 `json:"effective_default_relays"`
-	PublishedRelays        []relayInsightEntry      `json:"published_relays"`
-	DiscoveredRelays       []relayInsightEntry      `json:"discovered_relays"`
-	RecommendedRelays      []relayInsightEntry      `json:"recommended_relays"`
+	PublishedRelays        []RelayInsightEntry      `json:"published_relays"`
+	DiscoveredRelays       []RelayInsightEntry      `json:"discovered_relays"`
+	RecommendedRelays      []RelayInsightEntry      `json:"recommended_relays"`
 	ActiveOutboxRelays     []string                 `json:"active_outbox_relays"`
-	OutboxGroups           []relayInsightRouteGroup `json:"outbox_groups"`
+	OutboxGroups           []RelayInsightRouteGroup `json:"outbox_groups"`
 	CachedHintAuthorCount  int                      `json:"cached_hint_author_count"`
 	FeedAuthorCount        int                      `json:"feed_author_count"`
 }
 
-type relayInsightRouteGroup struct {
+type RelayInsightRouteGroup struct {
 	Authors []string `json:"authors"`
 	Relays  []string `json:"relays"`
 }
 
-// planPublishRelays returns a deduplicated outbound relay list with this
+// PlanPublishRelays returns a deduplicated outbound relay list with this
 // precedence: explicit caller relays, author write hints, request relays,
 // author "any" hints, thread participant write/any hints, outbox seed
 // relays, and finally curated healthy fallbacks.
-func (s *Server) planPublishRelays(ctx context.Context, r *http.Request, event nostrx.Event, requested []string) []string {
-	baseRelays := s.requestRelays(r)
+func (s *Server) PlanPublishRelays(ctx context.Context, viewer Viewer, event nostrx.Event, requested []string) []string {
+	baseRelays := viewer.Relays
 	explicitRelays := nostrx.NormalizeRelayList(requested, maxRelayPreferenceHints)
 	participants := s.publishParticipantPubkeys(ctx, event)
 
@@ -74,7 +73,7 @@ func (s *Server) planPublishRelays(ctx context.Context, r *http.Request, event n
 	return nostrx.NormalizeRelayList(merged, nostrx.MaxRelays)
 }
 
-func (s *Server) hydrateDesktopPublishParticipantRelays(ctx context.Context, r *http.Request, event nostrx.Event) {
+func (s *Server) hydrateDesktopPublishParticipantRelays(ctx context.Context, viewer Viewer, event nostrx.Event) {
 	if s == nil || !s.runtimeCapabilities().DesktopShell || s.nostr == nil || s.store == nil {
 		return
 	}
@@ -89,7 +88,7 @@ func (s *Server) hydrateDesktopPublishParticipantRelays(ctx context.Context, r *
 		return
 	}
 	relays := nostrx.NormalizeRelayList(append(
-		append(append([]string(nil), s.requestRelays(r)...), s.cfg.MetadataRelays...),
+		append(append([]string(nil), viewer.Relays...), s.cfg.MetadataRelays...),
 		s.cfg.DefaultRelays...,
 	), nostrx.MaxRelays)
 	if len(relays) == 0 {
@@ -229,25 +228,25 @@ func (s *Server) publishParticipantPubkeys(ctx context.Context, event nostrx.Eve
 	return uniqueNonEmptyStrings(participants)
 }
 
-func (s *Server) buildRelayInsight(ctx context.Context, pubkey string, requestRelays []string, sessionRelays []string) relayInsightResponse {
+func (s *Server) buildRelayInsight(ctx context.Context, pubkey string, requestRelays []string, sessionRelays []string) RelayInsight {
 	effectiveDefaultRelays := requestRelays
 	if len(effectiveDefaultRelays) == 0 {
 		effectiveDefaultRelays = nostrx.NormalizeRelayList(append([]string(nil), s.cfg.DefaultRelays...), nostrx.MaxRelays)
 	}
 	statuses, _ := s.store.RelayStatuses(ctx)
-	response := relayInsightResponse{
+	response := RelayInsight{
 		PubKey:                 pubkey,
 		SessionRelays:          nostrx.NormalizeRelayList(sessionRelays, nostrx.MaxRelays),
 		EffectiveDefaultRelays: nostrx.NormalizeRelayList(effectiveDefaultRelays, nostrx.MaxRelays),
-		PublishedRelays:        []relayInsightEntry{},
-		DiscoveredRelays:       []relayInsightEntry{},
-		RecommendedRelays:      []relayInsightEntry{},
+		PublishedRelays:        []RelayInsightEntry{},
+		DiscoveredRelays:       []RelayInsightEntry{},
+		RecommendedRelays:      []RelayInsightEntry{},
 		ActiveOutboxRelays:     []string{},
-		OutboxGroups:           []relayInsightRouteGroup{},
+		OutboxGroups:           []RelayInsightRouteGroup{},
 	}
-	newEntry := func(url string, sources []string, usage, confidence string) relayInsightEntry {
+	newEntry := func(url string, sources []string, usage, confidence string) RelayInsightEntry {
 		status, ok := statuses[url]
-		entry := relayInsightEntry{URL: url, Sources: uniqueNonEmptyStrings(sources), Usage: usage, Confidence: confidence, Status: "unknown"}
+		entry := RelayInsightEntry{URL: url, Sources: uniqueNonEmptyStrings(sources), Usage: usage, Confidence: confidence, Status: "unknown"}
 		if ok {
 			if status.OK {
 				entry.Status = "ok"
@@ -275,7 +274,7 @@ func (s *Server) buildRelayInsight(ctx context.Context, pubkey string, requestRe
 			seenPublished[hint.URL] = true
 		}
 	}
-	discovered := make(map[string]relayInsightEntry)
+	discovered := make(map[string]RelayInsightEntry)
 	appendDiscovered := func(relays []string, source string, confidence string, usage string) {
 		for _, relay := range relays {
 			if relay == "" || seenPublished[relay] {
@@ -327,7 +326,7 @@ func (s *Server) buildRelayInsight(ctx context.Context, pubkey string, requestRe
 		}
 		outboxGroups := s.groupAuthorsForOutbox(ctx, pubkey, authors, response.EffectiveDefaultRelays)
 		for _, group := range outboxGroups {
-			response.OutboxGroups = append(response.OutboxGroups, relayInsightRouteGroup{
+			response.OutboxGroups = append(response.OutboxGroups, RelayInsightRouteGroup{
 				Authors: append([]string(nil), group.authors...),
 				Relays:  append([]string(nil), group.relays...),
 			})
@@ -338,8 +337,8 @@ func (s *Server) buildRelayInsight(ctx context.Context, pubkey string, requestRe
 	return response
 }
 
-func sortedRelayInsightEntries(entries map[string]relayInsightEntry) []relayInsightEntry {
-	out := make([]relayInsightEntry, 0, len(entries))
+func sortedRelayInsightEntries(entries map[string]RelayInsightEntry) []RelayInsightEntry {
+	out := make([]RelayInsightEntry, 0, len(entries))
 	for _, entry := range entries {
 		out = append(out, entry)
 	}
@@ -347,7 +346,7 @@ func sortedRelayInsightEntries(entries map[string]relayInsightEntry) []relayInsi
 	return out
 }
 
-func sortRelayInsightEntries(out []relayInsightEntry) {
+func sortRelayInsightEntries(out []RelayInsightEntry) {
 	sort.SliceStable(out, func(i, j int) bool {
 		rankI := relayConfidenceRank(out[i].Confidence)
 		rankJ := relayConfidenceRank(out[j].Confidence)

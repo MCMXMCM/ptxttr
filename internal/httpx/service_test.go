@@ -2350,7 +2350,7 @@ func TestPlanPublishRelaysPrioritizesExplicitAndAuthorWriteHints(t *testing.T) {
 		Content:   "reply",
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/events", nil)
-	planned := srv.planPublishRelays(ctx, req, event, []string{"wss://explicit.example"})
+	planned := srv.PlanPublishRelays(ctx, srv.viewer(req), event, []string{"wss://explicit.example"})
 	if len(planned) == 0 {
 		t.Fatal("expected planned relays")
 	}
@@ -3134,7 +3134,7 @@ func TestServerBootstrapsEmptyWOTGraphFromSQLiteOnStartup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	srv, err := New(config.Config{RequestTimeout: time.Second, WOTMaxAuthors: 240}, st, nostrx.NewClient(nil, time.Millisecond))
+	srv, err := New(config.Config{RequestTimeout: time.Second, WOTMaxAuthors: 240}, st, nostrx.NewClient(nil, time.Millisecond), testWebAssets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3172,7 +3172,7 @@ func TestWoTReachabilityUsesSQLiteFollowEdges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	srv, err := New(config.Config{RequestTimeout: time.Second, WOTMaxAuthors: 240}, st, nostrx.NewClient(nil, time.Millisecond))
+	srv, err := New(config.Config{RequestTimeout: time.Second, WOTMaxAuthors: 240}, st, nostrx.NewClient(nil, time.Millisecond), testWebAssets)
 	if err != nil {
 		t.Fatal(err)
 	}

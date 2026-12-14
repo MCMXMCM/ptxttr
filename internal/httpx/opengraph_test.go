@@ -97,7 +97,7 @@ func TestShortenForOGEmpty(t *testing.T) {
 func TestHomeOGFields(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.Host = "example.test"
-	og := homeOG(r)
+	og := (&Server{assets: testWebAssets}).homeOG(r)
 	if og.Type != ogTypeWebsite {
 		t.Fatalf("og.Type = %q", og.Type)
 	}
@@ -124,7 +124,7 @@ func TestThreadOGUsesAuthorAndContent(t *testing.T) {
 			Picture: "https://cdn.example.com/alice.png",
 		},
 	}
-	og := threadOG(r, event, profiles)
+	og := (&Server{assets: testWebAssets}).threadOG(r, event, profiles)
 	if og.Type != ogTypeArticle {
 		t.Fatalf("Type = %q", og.Type)
 	}
@@ -164,7 +164,7 @@ func TestThreadOGUsesDirectImageForImageOnlyNote(t *testing.T) {
 		},
 	}
 
-	og := threadOG(r, event, profiles)
+	og := (&Server{assets: testWebAssets}).threadOG(r, event, profiles)
 
 	if og.Image != imageURL {
 		t.Fatalf("Image = %q, want direct media URL %q", og.Image, imageURL)
@@ -187,7 +187,7 @@ func TestThreadOGUsesDirectImageForTextWithImage(t *testing.T) {
 		Content: "look at this\n" + imageURL,
 	}
 
-	og := threadOG(r, event, nil)
+	og := (&Server{assets: testWebAssets}).threadOG(r, event, nil)
 
 	if og.Image != imageURL {
 		t.Fatalf("Image = %q, want direct media URL %q", og.Image, imageURL)
@@ -216,7 +216,7 @@ func TestThreadOGTruncatesLongTextWithImage(t *testing.T) {
 		Content: strings.Repeat("hello world ", 40) + imageURL,
 	}
 
-	og := threadOG(r, event, nil)
+	og := (&Server{assets: testWebAssets}).threadOG(r, event, nil)
 
 	if og.Image != imageURL {
 		t.Fatalf("Image = %q, want direct media URL %q", og.Image, imageURL)
@@ -242,7 +242,7 @@ func TestThreadOGUsesImetaImageForEmptyImageOnlyNote(t *testing.T) {
 		},
 	}
 
-	og := threadOG(r, event, nil)
+	og := (&Server{assets: testWebAssets}).threadOG(r, event, nil)
 
 	if og.Image != imageURL {
 		t.Fatalf("Image = %q, want imeta image URL %q", og.Image, imageURL)
@@ -256,7 +256,7 @@ func TestThreadOGFallsBackWithoutProfile(t *testing.T) {
 		ID:     "abc",
 		PubKey: testHexPubkey,
 	}
-	og := threadOG(r, event, nil)
+	og := (&Server{assets: testWebAssets}).threadOG(r, event, nil)
 	if og.Title == "" {
 		t.Fatalf("Title empty")
 	}

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,7 +16,7 @@ import (
 	"ptxt-nstr/internal/apprun"
 	"ptxt-nstr/internal/config"
 	"ptxt-nstr/internal/memlimit"
-	"ptxt-nstr/internal/store"
+	"ptxt-nstr/web"
 )
 
 const defaultDesktopAddr = "127.0.0.1:24787"
@@ -27,7 +26,7 @@ func main() {
 		log.Fatal(err)
 	}
 	memlimit.ApplyDefaultFromEnv()
-	instance, err := apprun.Start(context.Background(), config.Load())
+	instance, err := apprun.Start(context.Background(), config.Load(), web.Assets())
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -76,36 +75,12 @@ func applyDesktopDefaults() error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
-	defaults := map[string]string{
-		"PTXT_DB":                                       filepath.Join(dataDir, "ptxt-nstr.sqlite"),
-		"PTXT_EVENT_RETENTION":                          "0",
-		"PTXT_RETENTION_BY_ACCESS":                      "true",
-		"PTXT_DB_MAX_BYTES":                             strconv.FormatInt(store.DefaultCacheMaxBytes, 10),
-		"PTXT_DB_PRUNE_TARGET_BYTES":                    strconv.FormatInt(store.DefaultCacheMaxBytes*9/10, 10),
-		"PTXT_DB_MAX_DISK_PERCENT":                      "0",
-		"PTXT_RELAY_MAX_OUTBOUND_CONNS":                 "12",
-		"PTXT_WARM_WORKERS":                             "1",
-		"PTXT_WARM_QUEUE_CAPACITY":                      "64",
-		"PTXT_HYDRATION_NOTE_REPLIES_BATCH":             "16",
-		"PTXT_HYDRATION_ENABLED":                        "true",
-		"PTXT_VIEWER_CRAWLER_ENABLED":                   "true",
-		"PTXT_VIEWER_CRAWLER_INTERVAL":                  "30s",
-		"PTXT_VIEWER_CRAWLER_DEGREE2_INTERVAL":          "5m",
-		"PTXT_VIEWER_CRAWLER_DEGREE3_INTERVAL":          "30m",
-		"PTXT_VIEWER_CRAWLER_REDUCED_INTERVAL":          "5m",
-		"PTXT_VIEWER_CRAWLER_DIRECT_METADATA_INTERVAL":  "15m",
-		"PTXT_VIEWER_CRAWLER_DEGREE2_METADATA_INTERVAL": "6h",
-		"PTXT_VIEWER_CRAWLER_DEGREE3_METADATA_INTERVAL": "24h",
-		"PTXT_VIEWER_CRAWLER_PROFILE_INTERVAL":          "6h",
-		"PTXT_ACTIVE_VIEWER_TRENDING":                   "false",
-		"PTXT_COALESCE_ENABLED":                         "false",
-		"PTXT_COMPACT_ON_START":                         "false",
-	}
-	for key, value := range defaults {
-		if _, ok := os.LookupEnv(key); !ok {
-			_ = os.Setenv(key, value)
+	if _, ok := os.LookupEnv("PTXT_DB"); !ok {
+		if err := os.Setenv("PTXT_DB", filepath.Join(dataDir, "ptxt-nstr.sqlite")); err != nil {
+			return err
 		}
 	}
+	apprun.ApplyLocalDefaults()
 	return nil
 }
 

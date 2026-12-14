@@ -28,7 +28,7 @@ func BenchmarkHandleSearchCached(b *testing.B) {
 		WOTMaxAuthors:    240,
 		SearchRateBurst:  1_000_000,
 		SearchRatePerSec: 1_000_000,
-	}, st, nostrx.NewClient(nil, time.Millisecond))
+	}, st, nostrx.NewClient(nil, time.Millisecond), testWebAssets)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -108,7 +108,7 @@ func (s *Server) foregroundBusy() bool {
 	if last <= 0 {
 		return false
 	}
-	return time.Since(time.Unix(last, 0)) < foregroundBusyWindow
+	return time.Since(time.Unix(0, last)) < foregroundBusyWindow
 }
 
 func (s *Server) waitForForegroundQuiet(ctx context.Context, maxWait time.Duration) {
@@ -232,17 +232,10 @@ func (s *Server) runUserAsyncWorker() {
 	}
 }
 
-func (s *Server) markRequestStart(now time.Time) {
-	if s == nil {
-		return
-	}
-	s.lastRequestAt.Store(now.Unix())
+// BeginForeground reserves foreground priority until the returned function
+// is called. Defer it around a single interactive operation, never a UI session.
+func (s *Server) BeginForeground() func() {
+	s.lastRequestAt.Store(time.Now().UnixNano())
 	s.activeRequests.Add(1)
-}
-
-func (s *Server) markRequestDone() {
-	if s == nil {
-		return
-	}
-	s.activeRequests.Add(-1)
+	return func() { s.activeRequests.Add(-1) }
 }

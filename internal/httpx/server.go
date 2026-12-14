@@ -3,6 +3,7 @@ package httpx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -18,13 +19,22 @@ import (
 	"ptxt-nstr/internal/config"
 	"ptxt-nstr/internal/nostrx"
 	"ptxt-nstr/internal/store"
-	templatesfs "ptxt-nstr/internal/templates"
-	staticfs "ptxt-nstr/web/static"
 )
 
 var serverCloseTimeout = 5 * time.Second
 
+// WebAssets is supplied only by the HTTP front ends. Keeping the embed
+// directives outside the engine lets Go build the terminal with no web bundle.
+type WebAssets struct {
+	Templates, Static fs.FS
+	Version           string
+}
+
+func (a WebAssets) basePath() string { return "/static/" + a.Version }
+
 type Server struct {
+	inProcess                bool
+	assets                   WebAssets
 	cfg                      config.Config
 	store                    *store.Store
 	nostr                    *nostrx.Client
@@ -90,44 +100,64 @@ type Server struct {
 	debugAnonymousEpoch   atomic.Uint64
 }
 
-func New(cfg config.Config, st *store.Store, nostrClient *nostrx.Client) (*Server, error) {
-	tmpl, err := template.New("").Funcs(templateFuncs()).ParseFS(templatesfs.FS, "*.html")
+// New constructs the HTTP application with the supplied web bundle.
+func New(cfg config.Config, st *store.Store, nostrClient *nostrx.Client, assets WebAssets) (*Server, error) {
+	if assets.Templates == nil || assets.Static == nil || assets.Version == "" {
+		return nil, errors.New("missing web assets")
+	}
+	tmpl, err := template.New("").Funcs(templateFuncs()).ParseFS(assets.Templates, "*.html")
 	if err != nil {
 		return nil, err
 	}
+	return newServer(cfg, st, nostrClient, assets, tmpl), nil
+}
+
+// NewCore starts only the local engine and its workers. No templates are
+// parsed and no listener or HTTP health check is started.
+func NewCore(cfg config.Config, st *store.Store, nostrClient *nostrx.Client) *Server {
+	cfg.DesktopMode, cfg.ServerMode = true, "app"
+	cfg.PprofAddr, cfg.HealthProbeEnabled = "", false
+	return newServer(cfg, st, nostrClient, WebAssets{}, nil)
+}
+
+func newServer(cfg config.Config, st *store.Store, nostrClient *nostrx.Client, assets WebAssets, tmpl *template.Template) *Server {
 	userAsyncWorkers := userAsyncWorkerCount
 	if cfg.DesktopMode {
 		userAsyncWorkers = 1
 	}
 	server := &Server{
-		cfg:                      cfg,
-		store:                    st,
-		nostr:                    nostrClient,
-		templates:                tmpl,
-		metrics:                  newAppMetrics(),
-		avatarCache:              newAvatarCache(avatarCacheCapacity),
-		nip05Cache:               newNIP05VerificationCache(),
-		resolvedAuthors:          newResolvedAuthorsCache(),
-		activeViewers:            newActiveViewers(),
-		hydrationTouches:         newHydrationTouchCache(hydrationTouchDebounceTTL, hydrationTouchCacheMaxLen),
-		searchStoreCache:         newSearchStoreCache(),
-		tagStoreCache:            newTagStoreCache(),
-		tagPageCache:             newTagPageCache(),
-		guestFeedCache:           newGuestFeedPageCache(),
-		anonymousHTMLCache:       newAnonymousHTMLCache(),
-		guestProfileCountsCache:  newTTLCache[store.ProfileTimelineCounts](guestProfileCountsCacheTTL, guestProfileCountsCacheMaxLen, nil),
-		threadTelemetry:          newThreadTelemetryHub(),
-		readsTrendingCache:       newReadsTrendingCache(),
-		searchLimiter:            newSearchLimiter(cfg.SearchRateBurst, cfg.SearchRatePerSec),
-		anonymousLimiter:         newSearchLimiter(cfg.AnonymousRateBurst, cfg.AnonymousRatePerSec),
-		anonymousOptionalLimiter: newSearchLimiter(cfg.AnonymousRateBurst, cfg.AnonymousRatePerSec),
-		botLimiter:               newSearchLimiter(cfg.BotRateBurst, cfg.BotRatePerSec),
-		viewerLimiter:            newSearchLimiter(cfg.ViewerRateBurst, cfg.ViewerRatePerSec),
-		searchGroup:              newSearchStoreSingleFlight(),
-		tagGroup:                 newTagSingleFlight(),
-		inFlight:                 make(map[string]chan struct{}),
-		userAsyncQueue:           make(chan func(), userAsyncQueueCapacity),
-		relayWriteSem:            make(chan struct{}, userAsyncWorkers),
+		inProcess:          tmpl == nil,
+		assets:             assets,
+		cfg:                cfg,
+		store:              st,
+		nostr:              nostrClient,
+		templates:          tmpl,
+		metrics:            newAppMetrics(),
+		nip05Cache:         newNIP05VerificationCache(),
+		resolvedAuthors:    newResolvedAuthorsCache(),
+		activeViewers:      newActiveViewers(),
+		hydrationTouches:   newHydrationTouchCache(hydrationTouchDebounceTTL, hydrationTouchCacheMaxLen),
+		searchStoreCache:   newSearchStoreCache(),
+		tagStoreCache:      newTagStoreCache(),
+		tagPageCache:       newTagPageCache(),
+		guestFeedCache:     newGuestFeedPageCache(),
+		readsTrendingCache: newReadsTrendingCache(),
+		searchGroup:        newSearchStoreSingleFlight(),
+		tagGroup:           newTagSingleFlight(),
+		inFlight:           make(map[string]chan struct{}),
+		userAsyncQueue:     make(chan func(), userAsyncQueueCapacity),
+		relayWriteSem:      make(chan struct{}, userAsyncWorkers),
+	}
+	if tmpl != nil {
+		server.avatarCache = newAvatarCache(avatarCacheCapacity)
+		server.anonymousHTMLCache = newAnonymousHTMLCache()
+		server.guestProfileCountsCache = newTTLCache[store.ProfileTimelineCounts](guestProfileCountsCacheTTL, guestProfileCountsCacheMaxLen, nil)
+		server.threadTelemetry = newThreadTelemetryHub()
+		server.searchLimiter = newSearchLimiter(cfg.SearchRateBurst, cfg.SearchRatePerSec)
+		server.anonymousLimiter = newSearchLimiter(cfg.AnonymousRateBurst, cfg.AnonymousRatePerSec)
+		server.anonymousOptionalLimiter = newSearchLimiter(cfg.AnonymousRateBurst, cfg.AnonymousRatePerSec)
+		server.botLimiter = newSearchLimiter(cfg.BotRateBurst, cfg.BotRatePerSec)
+		server.viewerLimiter = newSearchLimiter(cfg.ViewerRateBurst, cfg.ViewerRatePerSec)
 	}
 	server.ctx, server.cancel = context.WithCancel(context.Background())
 	server.store.SetEventRetention(cfg.EventRetention)
@@ -158,10 +188,13 @@ func New(cfg config.Config, st *store.Store, nostrClient *nostrx.Client) (*Serve
 		if warmWorkers <= 0 {
 			warmWorkers = 2
 		}
-		server.warmer = newWarmQueue(server, warmWorkers, cfg.WarmQueueCapacity)
+		server.warmer = newWarmQueue(server, warmWorkers, cfg.WarmQueueCapacity, false)
 		if server.runtimeCapabilities().DesktopShell {
-			server.intentWarmer = newWarmQueue(server, 1, 32)
-			server.intentWarmer.interactive = true
+			capacity := 32
+			if server.inProcess {
+				capacity = 1
+			}
+			server.intentWarmer = newWarmQueue(server, 1, capacity, true)
 		}
 	}
 	for range userAsyncWorkers {
@@ -204,7 +237,7 @@ func New(cfg config.Config, st *store.Store, nostrClient *nostrx.Client) (*Serve
 	if cfg.PprofAddr != "" {
 		server.startPprofListener(cfg.PprofAddr)
 	}
-	return server, nil
+	return server
 }
 
 // runBackgroundWithTimeout spawns a tracked background goroutine that calls fn
@@ -270,6 +303,9 @@ func (s *Server) Close() {
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.templates == nil {
+		return http.NotFoundHandler()
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/static/", s.handleStaticAsset)
 	mux.HandleFunc("/healthz", s.handleHealthz)
@@ -361,7 +397,7 @@ func (s *Server) handleStaticAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := fs.ReadFile(staticRoot(), name)
+	data, err := fs.ReadFile(s.assets.Static, name)
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
@@ -397,7 +433,8 @@ func staticAssetName(requestPath string) (string, bool) {
 }
 
 func staticAssetVersionSegment(segment string) bool {
-	if len(segment) != len(staticfs.ReleaseVersion()) {
+	// Static bundle versions are the first 12 hex characters of a SHA-256 digest.
+	if len(segment) != 12 {
 		return false
 	}
 	for _, r := range segment {
@@ -407,14 +444,6 @@ func staticAssetVersionSegment(segment string) bool {
 		return false
 	}
 	return true
-}
-
-func staticRoot() fs.FS {
-	sub, err := fs.Sub(staticfs.FS, ".")
-	if err != nil {
-		return staticfs.FS
-	}
-	return sub
 }
 
 func (s *Server) recentlyActive(window time.Duration) bool {
@@ -428,5 +457,5 @@ func (s *Server) recentlyActive(window time.Duration) bool {
 	if last <= 0 {
 		return true
 	}
-	return time.Since(time.Unix(last, 0)) <= window
+	return time.Since(time.Unix(0, last)) <= window
 }

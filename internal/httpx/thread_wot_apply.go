@@ -8,22 +8,13 @@ import (
 )
 
 type threadWoTApplyResult struct {
-	Replies            []nostrx.Event
-	FullReplies        []nostrx.Event
-	FilteredReplies    []nostrx.Event
-	ParentByID         map[string]string
-	Enabled            bool
-	Deferred           bool
-	FullReplyWalk      bool
-	Membership         authorMembership
-	ResolveEvent       func(string) *nostrx.Event
-	Root               *nostrx.Event
-	Selected           *nostrx.Event
-	ParentID           string
-	FilteredReplyNodes []thread.Node
-	SelectedDepth      int
-	FocusMode          bool
-	FocusIsRoot        bool
+	Replies         []nostrx.Event
+	FilteredReplies []nostrx.Event
+	ParentByID      map[string]string
+	Enabled         bool
+	Deferred        bool
+	Root            *nostrx.Event
+	Selected        *nostrx.Event
 }
 
 func threadFragmentCacheable(fragment string) bool {
@@ -39,11 +30,9 @@ func threadRequestDefersWoT(r *http.Request, fragment string) bool {
 }
 
 func (s *Server) applyThreadWoT(
-	r *http.Request,
-	fragment string,
+	deferTrust bool,
 	globalWoTEnabled bool,
-	replies, fullReplies []nostrx.Event,
-	fullReplyWalk bool,
+	replies []nostrx.Event,
 	root, selected *nostrx.Event,
 	parentID string,
 	parentByID map[string]string,
@@ -51,46 +40,34 @@ func (s *Server) applyThreadWoT(
 	resolveEvent func(string) *nostrx.Event,
 ) threadWoTApplyResult {
 	out := threadWoTApplyResult{
-		Replies:       replies,
-		FullReplies:   fullReplies,
-		ParentByID:    parentByID,
-		FullReplyWalk: fullReplyWalk,
-		Membership:    membership,
-		ResolveEvent:  resolveEvent,
-		Root:          root,
-		Selected:      selected,
-		ParentID:      parentID,
+		Replies:    replies,
+		ParentByID: parentByID,
+		Root:       root,
+		Selected:   selected,
 	}
-	if threadRequestDefersWoT(r, fragment) {
+	if deferTrust {
 		out.Deferred = globalWoTEnabled
 		return out
 	}
-	out.Enabled = effectiveThreadWoTEnabled(r, globalWoTEnabled)
+	out.Enabled = globalWoTEnabled
 	if !out.Enabled {
 		return out
-	}
-	replySource := replies
-	if fullReplyWalk {
-		replySource = fullReplies
 	}
 	var parent *nostrx.Event
 	if parentID != "" && root != nil && parentID != root.ID {
 		parent = resolveEvent(parentID)
 	}
 	partition := partitionThreadRepliesByWoT(
-		replySource,
+		replies,
 		root.ID,
 		root,
 		selected,
 		parent,
-		repairThreadParentMap(root.ID, replySource, parentByID),
+		repairThreadParentMap(root.ID, replies, parentByID),
 		membership,
 		resolveEvent,
 	)
 	out.FilteredReplies = partition.FilteredReplies
-	if fullReplyWalk {
-		out.FullReplies = partition.TreeReplies
-	}
 	out.Replies = partition.TreeReplies
 	out.ParentByID = repairThreadParentMap(root.ID, out.Replies, parentByID)
 	return out

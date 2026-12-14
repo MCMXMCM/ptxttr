@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import electronPath from "electron";
 import { _electron as electron } from "playwright";
 
 const root = path.resolve(import.meta.dirname, "..", "..");
@@ -21,7 +22,7 @@ async function launch(userData, extraEnv = {}) {
   delete env.ELECTRON_RUN_AS_NODE;
   return electron.launch({
     args: [root],
-	executablePath: path.join(root, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron"),
+    executablePath: electronPath,
     env,
   });
 }

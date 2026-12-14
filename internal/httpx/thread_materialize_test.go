@@ -11,6 +11,39 @@ import (
 	"ptxt-nstr/internal/store"
 )
 
+func TestTerminalPreloadPrioritizesLatestFocusAndOriginalPost(t *testing.T) {
+	s := &Server{ctx: t.Context(), metrics: newAppMetrics(), inProcess: true}
+	s.cfg.DesktopMode = true
+	// Leave both queues paused so we can inspect their order.
+	s.intentWarmer = &warmQueue{server: s, interactive: true, ch: make(chan warmJob, 1), pending: make(map[string]struct{})}
+	s.warmer = &warmQueue{server: s, ch: make(chan warmJob, 8), pending: make(map[string]struct{})}
+	one, two := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	v := Viewer{Pubkey: strings.Repeat("a", 64)}
+	s.warmFeedEntities([]nostrx.Event{
+		{ID: strings.Repeat("3", 64), PubKey: v.Pubkey, Kind: nostrx.KindRepost, Tags: [][]string{{"e", one}}},
+		{ID: two, PubKey: v.Pubkey, Kind: nostrx.KindTextNote},
+	}, nil)
+	if s.warmer.depth() != 3 {
+		t.Fatalf("queued %d jobs", s.warmer.depth())
+	}
+	for _, want := range []string{one, two} {
+		job := <-s.warmer.ch
+		if job.kind != "threadMaterialize" || len(job.eventIDs) != 1 || job.eventIDs[0] != want {
+			t.Fatalf("expected discussion %s before author metadata, got %+v", want, job)
+		}
+	}
+	s.PrefetchThread(v, one)
+	s.PrefetchThread(v, two)
+	s.PrefetchThread(v, two)
+	if s.intentWarmer.depth() != 1 || s.intentWarmer.pendingCount() != 1 {
+		t.Fatal("obsolete focus work was retained")
+	}
+	job := <-s.intentWarmer.ch
+	if job.viewer != v.Pubkey || len(job.eventIDs) != 1 || job.eventIDs[0] != two {
+		t.Fatalf("wrong focus job: %+v", job)
+	}
+}
+
 func TestThreadProjectionStatusRequiresCompleteSelectedPath(t *testing.T) {
 	srv, st := testServer(t)
 	ctx := context.Background()
