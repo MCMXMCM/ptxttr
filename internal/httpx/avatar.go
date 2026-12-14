@@ -279,7 +279,9 @@ func isBlockedAvatarIP(ip net.IP) bool {
 		ip.IsUnspecified()
 }
 
-func safeAvatarTransport() *http.Transport {
+// PublicMediaTransport validates every resolved address at dial time.
+// Callers enforce the URL scheme and response size for their media type.
+func PublicMediaTransport() *http.Transport {
 	dialer := &net.Dialer{
 		Timeout:   avatarFetchTimeout,
 		KeepAlive: 30 * time.Second,
@@ -326,7 +328,7 @@ func (s *Server) fetchAvatarOnce(ctx context.Context, upstream string) (avatarEn
 	defer cancel()
 	var transport http.RoundTripper
 	if !s.allowPrivateAvatarHosts {
-		transport = safeAvatarTransport()
+		transport = PublicMediaTransport()
 	}
 	client := &http.Client{
 		Transport: transport,

@@ -82,7 +82,7 @@ func signedTestEvent(t *testing.T, kind int, content string, tags [][]string) Ev
 	if err := external.Sign(secret); err != nil {
 		t.Fatalf("Sign() error = %v", err)
 	}
-	return fromExternalEvent(external)
+	return FromExternalEvent(external)
 }
 
 func publishRelayServer(t *testing.T, accepted bool, message string) *httptest.Server {
@@ -120,4 +120,27 @@ func wsURL(httpURL string) string {
 		return "wss://" + strings.TrimPrefix(httpURL, "https://")
 	}
 	return "ws://" + strings.TrimPrefix(httpURL, "http://")
+}
+
+func TestPublishAuthOnlyBypassesAnonymousAuthBackoff(t *testing.T) {
+	relay := publishRelayServer(t, true, "saved")
+	defer relay.Close()
+	raw := wsURL(relay.URL)
+	c := NewClient(nil, 2*time.Second)
+	c.recordRelayPolicyRejection(raw, relayPolicyKindAuth, "challenge", time.Now())
+	note := signedTestEvent(t, KindTextNote, "test", nil)
+	anon, err := c.PublishTo(t.Context(), []string{raw}, note)
+	if err != nil || anon.AcceptedCount() != 0 {
+		t.Fatal("anonymous publish skipped auth backoff")
+	}
+	sign := func(*fnostr.Event) error { t.Error("signed without auth-required"); return nil }
+	result, err := c.PublishWithAuth(t.Context(), []string{raw}, note, sign)
+	if err != nil || result.AcceptedCount() != 1 {
+		t.Fatalf("signed write blocked by anonymous backoff: %v %v", result, err)
+	}
+	c.recordRelayPolicyRejection(raw, relayPolicyKindRateLimit, "slow down", time.Now())
+	limited, err := c.PublishWithAuth(t.Context(), []string{raw}, note, sign)
+	if err != nil || limited.AcceptedCount() != 0 {
+		t.Fatal("signed publish skipped rate limit")
+	}
 }

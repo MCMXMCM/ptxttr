@@ -57,7 +57,7 @@ const (
 	defaultLoggedOutPinnedProfilePubkey = "d84d5f410eba46f8ee9c8e56aabf88996f4f0e3b32a8d87d4f07476ffd1bdd5d"
 )
 
-var noteTimelineKinds = []int{nostrx.KindTextNote, nostrx.KindRepost}
+var noteTimelineKinds = []int{nostrx.KindTextNote, nostrx.KindRepost, nostrx.KindGenericRepost, nostrx.KindPoll}
 
 var loggedOutWOTSeedNamesByPubkey = func() map[string]string {
 	decoded, err := nostrx.DecodeIdentifier(defaultLoggedOutWOTSeedNPub)
@@ -1713,7 +1713,7 @@ func (s *Server) warmFeedEntities(events []nostrx.Event, relays []string) {
 	for _, event := range events {
 		pubkeys = append(pubkeys, event.PubKey)
 		id := event.ID
-		if s.inProcess && event.Kind == nostrx.KindRepost {
+		if s.inProcess && event.IsRepost() {
 			// Enter opens the original discussion, not the repost wrapper.
 			if original := nostrx.CanonicalHex64(event.FirstTagValue("e")); original != "" {
 				id = original
@@ -1821,9 +1821,9 @@ func referencedEventID(event nostrx.Event) string {
 func referencedEventIDs(event nostrx.Event) []string {
 	var tagName string
 	switch event.Kind {
-	case nostrx.KindRepost:
+	case nostrx.KindRepost, nostrx.KindGenericRepost:
 		tagName = "e"
-	case nostrx.KindTextNote:
+	case nostrx.KindTextNote, nostrx.KindComment, nostrx.KindPoll:
 		tagName = "q"
 	default:
 		return nil
@@ -1863,8 +1863,9 @@ func collectReferencedEventIDs(events []nostrx.Event) []string {
 		ids = append(ids, id)
 	}
 	for _, event := range events {
-		id, _ := referencedEventRef(event)
-		add(id)
+		for _, id := range referencedEventIDs(event) {
+			add(id)
+		}
 		for _, ref := range nostrx.ExtractNIP27References(event.Content) {
 			if ref.Event == "" {
 				continue
@@ -1928,7 +1929,7 @@ func (s *Server) referencedEventsForFromStore(ctx context.Context, events []nost
 
 func (s *Server) mergeEmbeddedRepostReferences(ctx context.Context, out map[string]nostrx.Event, events []nostrx.Event) {
 	for _, event := range events {
-		if event.Kind != nostrx.KindRepost {
+		if !event.IsRepost() {
 			continue
 		}
 		refID, relayHint := referencedEventRef(event)
@@ -1948,16 +1949,18 @@ func (s *Server) mergeEmbeddedRepostReferences(ctx context.Context, out map[stri
 		} else if event.RelayURL != "" {
 			embedded.RelayURL = event.RelayURL
 		}
-		out[refID] = embedded
-
 		// A NIP-18 repost may be the only relay response that contains the
 		// original note. Rendering used to consume that embedded event only
 		// from this request-local map, so clicking the visible reference could
 		// immediately miss in the thread cache. Promote signed embedded events
 		// to the durable store just like events fetched by ID.
 		if s == nil || s.store == nil || nostrx.ValidateSignedEvent(embedded) != nil {
+			if s == nil || !s.inProcess {
+				out[refID] = embedded
+			}
 			continue
 		}
+		out[refID] = embedded
 		_ = s.store.SaveEvent(ctx, embedded)
 	}
 }
@@ -1965,9 +1968,9 @@ func (s *Server) mergeEmbeddedRepostReferences(ctx context.Context, out map[stri
 func referencedEventRef(event nostrx.Event) (id string, relay string) {
 	var tagName string
 	switch event.Kind {
-	case nostrx.KindRepost:
+	case nostrx.KindRepost, nostrx.KindGenericRepost:
 		tagName = "e"
-	case nostrx.KindTextNote:
+	case nostrx.KindTextNote, nostrx.KindComment, nostrx.KindPoll:
 		tagName = "q"
 	default:
 		return "", ""

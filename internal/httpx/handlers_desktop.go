@@ -433,41 +433,7 @@ func (s *Server) handleDesktopFollowGraph(w http.ResponseWriter, r *http.Request
 		return
 	}
 	relays := s.authorMetadataRelays(r.Context(), pubkey, s.requestRelays(r))
-	if s.nostr != nil && len(relays) > 0 {
-		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
-		type followFetchResult struct {
-			events []nostrx.Event
-			err    error
-		}
-		results := make(chan followFetchResult, 2)
-		go func() {
-			events, err := s.nostr.FetchFrom(ctx, relays, nostrx.Query{
-				Authors: []string{pubkey}, Kinds: []int{nostrx.KindFollowList}, Limit: 3,
-			})
-			results <- followFetchResult{events: events, err: err}
-		}()
-		go func() {
-			events, err := s.nostr.FetchFrom(ctx, relays, nostrx.Query{
-				Kinds: []int{nostrx.KindFollowList},
-				Tags:  map[string][]string{"p": {pubkey}},
-				Limit: nostrx.MaxRelayQueryLimit,
-			})
-			results <- followFetchResult{events: events, err: err}
-		}()
-		var fetched []nostrx.Event
-		for range 2 {
-			result := <-results
-			if result.err == nil {
-				fetched = append(fetched, result.events...)
-			}
-		}
-		cancel()
-		if len(fetched) > 0 {
-			persistCtx, persistCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			_, _ = s.store.SaveEvents(persistCtx, fetched)
-			persistCancel()
-		}
-	}
+	s.refreshFollowGraph(r.Context(), pubkey, relays)
 	event, _ := s.store.LatestReplaceable(r.Context(), pubkey, nostrx.KindFollowList)
 	following := filterValidFollowPubkeys(nostrx.FollowPubkeys(event))
 	followers := s.followers(r.Context(), pubkey, 250)

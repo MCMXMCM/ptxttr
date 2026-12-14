@@ -152,6 +152,12 @@ func stripNIP27EventReferences(content string, excludeIDs []string) string {
 	return strings.TrimSpace(out.String())
 }
 
+// NoteBodyWithoutReferences removes only the event codes the reader will
+// replace with cards. Profile mentions and surrounding prose are preserved.
+func NoteBodyWithoutReferences(content string, ids []string) string {
+	return stripNIP27EventReferences(content, ids)
+}
+
 func inlineReferenceEvents(content string, referenced map[string]nostrx.Event) []nostrx.Event {
 	if len(referenced) == 0 {
 		return nil

@@ -42,3 +42,18 @@ func (s *Store) EventsMentioningPubkey(ctx context.Context, taggedPubkey string,
 	args = append(args, before, before, beforeID, limit)
 	return s.queryEvents(ctx, query, args...)
 }
+
+// TaggedActivity reads poll answers and zap receipts without loading the
+// much larger set of notes and replies that refer to the same events.
+func (s *Store) TaggedActivity(ctx context.Context, ids []string) ([]nostrx.Event, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := []any{nostrx.KindPollResponse, nostrx.KindZapReceipt}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	return s.queryEvents(ctx, fmt.Sprintf(`SELECT raw_json FROM events WHERE kind IN (?, ?) AND id IN
+		(SELECT event_id FROM tags WHERE name='e' AND value IN (%s))
+		ORDER BY created_at DESC, id DESC LIMIT 2000`, placeholders(len(ids))), args...)
+}

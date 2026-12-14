@@ -318,7 +318,7 @@ func readsLoadMoreURL(data ReadsPageData) string {
 }
 
 func isSimpleRepost(event nostrx.Event) bool {
-	return event.Kind == nostrx.KindRepost
+	return event.IsRepost()
 }
 
 func threadSelectHref(event nostrx.Event) string {

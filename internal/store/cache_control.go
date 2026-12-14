@@ -40,12 +40,14 @@ type CacheClearResult struct {
 var cacheNoteKinds = []int{
 	nostrx.KindTextNote,
 	nostrx.KindRepost,
+	nostrx.KindGenericRepost,
+	nostrx.KindHighlight,
 	nostrx.KindReaction,
 	nostrx.KindComment,
 	nostrx.KindLongForm,
-	9735, // NIP-57 zap receipt
-	1068, // poll
-	1018, // poll response
+	nostrx.KindZapReceipt,
+	nostrx.KindPoll,
+	nostrx.KindPollResponse,
 }
 
 var cacheMetadataKinds = []int{nostrx.KindProfileMetadata}

@@ -223,7 +223,7 @@ func (s *Server) fetchMissingProfilePosts(ctx context.Context, pubkey string, cu
 	}
 	for _, group := range s.groupAuthorsForOutbox(ctx, "", []string{pubkey}, relays) {
 		s.refreshCached(ctx, "profile", key, ttl, group.relays, nostrx.Query{
-			Authors: group.authors, Kinds: []int{nostrx.KindTextNote}, Until: cursor, Limit: loggedInFetchWindow,
+			Authors: group.authors, Kinds: []int{nostrx.KindTextNote, nostrx.KindPoll}, Until: cursor, Limit: loggedInFetchWindow,
 		})
 	}
 }
@@ -295,7 +295,7 @@ func (s *Server) profileTimelinePage(ctx context.Context, pubkey string, fragmen
 }
 
 func isProfilePostEvent(event nostrx.Event) bool {
-	return event.Kind == nostrx.KindTextNote && !isReplyEvent(event)
+	return event.Kind == nostrx.KindPoll || event.Kind == nostrx.KindTextNote && !isReplyEvent(event)
 }
 
 func pageFromQuery(r *http.Request, key string) int {

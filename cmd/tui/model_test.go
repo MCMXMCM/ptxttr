@@ -131,8 +131,8 @@ func TestFeedSelectionPaintsBeforeLoadAndKeepsFocusWhenRepliesArrive(t *testing.
 	var warmed []string
 	m.prefetch = func(_ httpx.Viewer, id string) { warmed = append(warmed, id) }
 	notes := timeline{}.list([]nostrx.Event{
-		{ID: "one", PubKey: testKey, Content: "earlier"},
-		{ID: "two", PubKey: testKey, Content: "first\nsecond\nthird\nlast line"},
+		{ID: "one", Kind: nostrx.KindTextNote, PubKey: testKey, Content: "earlier"},
+		{ID: "two", Kind: nostrx.KindTextNote, PubKey: testKey, Content: "first\nsecond\nthird\nlast line"},
 	})
 	m.Update(loaded{doc: document{items: notes}})
 	old := focusSettled{m.focusGeneration, "one"}

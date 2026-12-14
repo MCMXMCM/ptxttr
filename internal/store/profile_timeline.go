@@ -20,10 +20,10 @@ func (s *Store) ProfilePosts(ctx context.Context, pubkey string, before int64, b
 		before = time.Now().Unix() + 1
 	}
 	return s.queryEvents(ctx, `SELECT e.raw_json FROM events e
-		WHERE e.pubkey = ? AND e.kind = ?
+		WHERE e.pubkey = ? AND e.kind IN (?, ?)
 		AND (e.created_at, e.id) < (?, ?)
 		AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.event_id = e.id AND t.name = 'e')
-		ORDER BY e.created_at DESC, e.id DESC LIMIT ?`, pubkey, nostrx.KindTextNote, before, beforeID, limit)
+		ORDER BY e.created_at DESC, e.id DESC LIMIT ?`, pubkey, nostrx.KindTextNote, nostrx.KindPoll, before, beforeID, limit)
 }
 
 func (s *Store) ProfileTimelineCounts(ctx context.Context, pubkey string) (ProfileTimelineCounts, error) {
@@ -33,9 +33,9 @@ func (s *Store) ProfileTimelineCounts(ctx context.Context, pubkey string) (Profi
 	var counts ProfileTimelineCounts
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM events e
-		WHERE e.pubkey = ? AND e.kind = ?
+		WHERE e.pubkey = ? AND e.kind IN (?, ?)
 		AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.event_id = e.id AND t.name = 'e')`,
-		pubkey, nostrx.KindTextNote,
+		pubkey, nostrx.KindTextNote, nostrx.KindPoll,
 	).Scan(&counts.Posts); err != nil {
 		return counts, err
 	}

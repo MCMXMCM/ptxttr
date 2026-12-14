@@ -9,7 +9,6 @@ import (
 
 	"ptxt-nstr/internal/httpx"
 	"ptxt-nstr/internal/nostrx"
-	"ptxt-nstr/internal/thread"
 )
 
 type screen string
@@ -18,6 +17,7 @@ const (
 	feed          screen = "Feed"
 	conversation  screen = "Thread"
 	profile       screen = "Profile"
+	followedBy    screen = "Followed by"
 	notifications screen = "Notifications"
 	search        screen = "Search"
 	people        screen = "People"
@@ -29,30 +29,57 @@ const (
 	relays        screen = "Relays"
 	links         screen = "Links"
 	help          screen = "Keys"
+	identifiers   screen = "Identifiers"
+	references    screen = "References"
 )
 
 type route struct {
-	screen  screen
-	key     string
-	page    httpx.Page
-	section string
+	screen       screen
+	key          string
+	page         httpx.Page
+	section      string
+	listPage     int
+	filter       string
+	refreshGraph bool
 }
 
 type item struct {
-	title, body, meta string
-	author            string
-	target            route
-	urls              []string
-	depth             int
-	note              bool
+	title, body, meta  string
+	author             string
+	target             route
+	urls               []string
+	pictures           []string
+	event              nostrx.Event
+	avatar             string
+	replies, reactions int
+	depth              int
+	branch             int
+	folded             bool
+	rails              uint32
+	role               noteRole
+	note               bool
+	authorProfile      *nostrx.Profile
+	profile            *nostrx.Profile
+	verified           bool
+	refs               []item
+	refLabel           string
+	poll               *poll
 }
 
 type document struct {
-	items      []item
-	focus      int
-	next       httpx.Page
-	hint       string
-	refreshing bool
+	activityIDs          []string
+	polls                map[string]*poll
+	activity             map[string]activity
+	profileName          string
+	following, followers int
+	userRelays           []string
+	list                 httpx.FollowListView
+	discussion           *discussion
+	items                []item
+	focus                int
+	next                 httpx.Page
+	hint                 string
+	refreshing           bool
 }
 
 func (d *document) pagination(cursor int64, id string, more bool) {
@@ -65,44 +92,6 @@ type timeline struct {
 	profiles           map[string]nostrx.Profile
 	refs               map[string]nostrx.Event
 	replies, reactions map[string]int
-}
-
-func (t timeline) note(e nostrx.Event) item {
-	label := ""
-	if e.Kind == nostrx.KindRepost {
-		id := nostrx.CanonicalHex64(e.FirstTagValue("e"))
-		label = "reposted by " + httpx.ASCIIAuthor(36, t.profiles, e.PubKey)
-		if original, ok := t.refs[id]; ok {
-			e = original
-		} else if original, ok := nostrx.ParseEmbeddedRepost(e.Content, id); ok {
-			e = original
-		} else if id != "" {
-			return item{title: label, body: "Open original note", target: route{screen: conversation, key: id}, author: e.PubKey, note: true}
-		}
-	}
-	target := route{screen: conversation, key: e.ID}
-	if e.Kind == nostrx.KindLongForm {
-		target.screen = article
-	}
-	title := httpx.ASCIIAuthor(65, t.profiles, e.PubKey)
-	if label != "" {
-		title += " · " + label
-	}
-	body, _ := httpx.RewriteASCIIMentions(e.Content, t.profiles)
-	if body == "" {
-		body = e.FirstTagValue("title")
-	}
-	if body == "" {
-		body = "(empty note)"
-	}
-	meta := timestamp(e.CreatedAt)
-	if n := t.replies[e.ID]; n > 0 {
-		meta += " · " + countLabel(n, "reply", "replies")
-	}
-	if n := t.reactions[e.ID]; n > 0 {
-		meta += " · " + countLabel(n, "reaction", "reactions")
-	}
-	return item{title: title, body: body, meta: meta, author: e.PubKey, target: target, urls: eventLinks(e), note: true}
 }
 
 func (t timeline) list(events []nostrx.Event) []item {
@@ -141,10 +130,10 @@ func read(ctx context.Context, app *httpx.Server, v httpx.Viewer, r route) (docu
 		}
 	case trending:
 		data := app.Trending(ctx, v.Timeline(r.page))
-		t := timeline{profiles: data.Profiles, reactions: data.ReactionTotals}
+		t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}
 		for _, n := range data.Trending {
 			it := t.note(n.Event)
-			it.meta += " · " + countLabel(n.ReplyCount, "reply", "replies")
+			it.replies = n.ReplyCount
 			d.items = append(d.items, it)
 		}
 		d.hint = "No trending notes in the last 24 hours."
@@ -160,13 +149,40 @@ func read(ctx context.Context, app *httpx.Server, v httpx.Viewer, r route) (docu
 		} else if result.Status == httpx.ThreadRenderPartial {
 			d.hint = "Some thread context is still loading."
 		}
+	case followedBy:
+		page := max(1, r.listPage)
+		offset := (page - 1) * connectionPageSize
+		data, err := app.CachedConnections(ctx, v.Pubkey, r.key, connectionPageSize, offset)
+		if err != nil {
+			return d, err
+		}
+		d.profileName = profileLabel(app.CachedProfile(ctx, r.key), r.key)
+		d.list = httpx.FollowListView{CachedTotal: data.Total, Page: page, HasPrev: page > 1, PrevPage: page - 1,
+			HasNext: offset+len(data.FollowedBy) < data.Total, NextPage: page + 1}
+		d.hint = "No one you follow is known to follow this author yet."
+		for _, person := range data.FollowedBy {
+			d.items = append(d.items, item{title: connectionName(person), author: person.PubKey, meta: nostrx.EncodeNPub(person.PubKey), target: route{screen: profile, key: person.PubKey}})
+		}
 	case profile:
+		if r.connections() {
+			if r.refreshGraph {
+				app.RefreshProfileConnections(ctx, v, r.key)
+			}
+			data := app.ProfileConnections(ctx, v, r.key, httpx.ProfileQuery{Section: r.section, Following: r.filter, Followers: r.filter, FollowingPage: r.listPage, FollowersPage: r.listPage})
+			return connectionDocument(data, r), ctx.Err()
+		}
 		data := app.Profile(ctx, v, r.key, httpx.ProfileQuery{Page: r.page, Section: r.section, FetchMissing: true})
 		p := data.Profile
-		bio := strings.TrimSpace(strings.Join([]string{nostrx.EncodeNPub(r.key), p.About, p.Website}, "\n"))
+		d.profileInfo(data, r.key)
+		d.userRelays = data.UserRelays
+		bio, _ := httpx.RewriteASCIIMentions(p.About, data.Profiles)
+		website := strings.TrimSpace(p.Website)
+		if website != "" && !strings.Contains(website, "://") {
+			website = "https://" + website
+		}
 		d.items = []item{{
-			title: nostrx.DisplayName(p), body: bio, author: r.key, urls: findLinks(bio),
-			meta: fmt.Sprintf("%d following · %s", data.FollowingList.CachedTotal, countLabel(data.FollowersList.CachedTotal, "follower", "followers")),
+			title: d.profileName, body: bio, author: r.key, urls: findLinks(website + "\n" + p.About), avatar: avatarURL(p),
+			profile: &p, verified: data.NIP05Status == nostrx.NIP05Verified,
 		}}
 		t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}
 		d.items = append(d.items, t.list(data.Feed)...)
@@ -218,7 +234,7 @@ func read(ctx context.Context, app *httpx.Server, v httpx.Viewer, r route) (docu
 			e := result.Event
 			d.items = append(d.items, item{title: result.Title, body: result.Summary,
 				meta:   httpx.ASCIIAuthor(48, data.Profiles, e.PubKey) + " · " + timestamp(result.PublishedAt),
-				author: e.PubKey, target: route{screen: article, key: e.ID}, urls: eventLinks(e)})
+				author: e.PubKey, target: route{screen: article, key: e.ID}, urls: eventLinks(e), pictures: pictureURLs(e), event: e})
 		}
 		d.pagination(data.Cursor, data.CursorID, data.HasMore)
 	case article:
@@ -227,11 +243,15 @@ func read(ctx context.Context, app *httpx.Server, v httpx.Viewer, r route) (docu
 			return d, errors.New("Article unavailable in the cache or on the selected relays.")
 		}
 		e := data.Read.Event
-		d.items = []item{{title: data.Read.Title, body: e.Content, urls: eventLinks(e), author: e.PubKey,
+		d.items = []item{{title: data.Read.Title, body: e.Content, urls: eventLinks(e), pictures: pictureURLs(e), event: e, author: e.PubKey,
 			meta:   httpx.ASCIIAuthor(48, data.Profiles, e.PubKey) + " · " + timestamp(data.Read.PublishedAt),
 			target: route{screen: conversation, key: r.key}}}
 	case relays:
 		d.items = relayItems(app.Relays(ctx, v, nil))
+	}
+	d.activityTargets(r)
+	if len(d.activityIDs) > 0 {
+		d.tally(app.NoteActivity(ctx, v, d.activityIDs, false), v.Pubkey)
 	}
 	return d, ctx.Err()
 }
@@ -269,45 +289,4 @@ func relayItems(data httpx.RelayInsight) []item {
 		}
 	}
 	return items
-}
-
-func threadDocument(data httpx.ThreadPageData) document {
-	t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}
-	var d document
-	seen := make(map[string]bool)
-	add := func(e nostrx.Event, depth int) {
-		if seen[e.ID] {
-			return
-		}
-		seen[e.ID] = true
-		it := t.note(e)
-		it.depth = depth
-		if e.ID == data.SelectedID {
-			d.focus = len(d.items)
-			if it.target.screen == conversation {
-				it.target = route{}
-			}
-		}
-		d.items = append(d.items, it)
-	}
-	for i, e := range data.TraversalPath {
-		add(e, i)
-	}
-	if selected := data.Thread.Selected; selected != nil {
-		add(*selected, data.SelectedDepth)
-	}
-	var walk func([]thread.Node)
-	walk = func(nodes []thread.Node) {
-		for _, n := range nodes {
-			add(n.Event, n.Depth)
-			walk(n.Children)
-		}
-	}
-	if data.Thread.FocusMode && data.Thread.SelectedNode != nil {
-		walk(data.Thread.SelectedNode.Children)
-	} else {
-		walk(data.Thread.Nodes)
-	}
-	d.pagination(data.ReplyCursor, data.ReplyCursorID, data.HasMore)
-	return d
 }

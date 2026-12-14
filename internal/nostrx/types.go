@@ -16,8 +16,12 @@ const (
 	KindComment         = 1111
 	KindFollowList      = 3
 	KindRepost          = 6
+	KindGenericRepost   = 16
 	KindReaction        = 7
 	KindPollResponse    = 1018
+	KindPoll            = 1068
+	KindZapReceipt      = 9735
+	KindHighlight       = 9802
 	KindMuteList        = 10000
 	// MaxMuteListTagRows caps tag rows on NIP-51 kind-10000 (publish validation and server-side mute projection reads).
 	MaxMuteListTagRows     = 2000
@@ -67,6 +71,10 @@ func (event Event) FirstTagValue(name string) string {
 		return strings.TrimSpace(tag[1])
 	}
 	return ""
+}
+
+func (event Event) IsRepost() bool {
+	return event.Kind == KindRepost || event.Kind == KindGenericRepost
 }
 
 type Profile struct {

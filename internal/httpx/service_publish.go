@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -368,4 +369,33 @@ func relayConfidenceRank(confidence string) int {
 	default:
 		return 0
 	}
+}
+
+// PublishNote sends a locally signed text note without routing a secret or a
+// signer through HTTP. Report remote acceptance separately from cache failure.
+func (s *Server) PublishNote(ctx context.Context, v Viewer, ev nostrx.Event, auth nostrx.AuthSigner) (nostrx.PublishResult, error) {
+	if ev.Kind != nostrx.KindTextNote || v.Pubkey != ev.PubKey {
+		return nostrx.PublishResult{}, errors.New("note does not match the active account")
+	}
+	if err := nostrx.ValidateIngestEvent(nostrx.IngestFromHTTPAPI, ev); err != nil {
+		return nostrx.PublishResult{}, err
+	}
+	return s.publishSigned(ctx, s.PlanPublishRelays(ctx, v, ev, nil), ev, auth)
+}
+
+func (s *Server) publishSigned(ctx context.Context, relays []string, ev nostrx.Event, auth nostrx.AuthSigner) (nostrx.PublishResult, error) {
+	result, err := s.nostr.PublishWithAuth(ctx, relays, ev, auth)
+	if err != nil {
+		return result, err
+	}
+	if result.AcceptedCount() == 0 {
+		return result, errors.New(summarizeRelayFailures(result.Results))
+	}
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.store.SaveEvent(persist, ev); err != nil {
+		return result, errors.New("published, but local cache update failed")
+	}
+	s.invalidateResolvedAuthorsForEvents([]nostrx.Event{ev})
+	return result, nil
 }

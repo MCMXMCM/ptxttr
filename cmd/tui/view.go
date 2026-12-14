@@ -15,23 +15,38 @@ import (
 )
 
 type palette struct {
-	accent, muted, title lipgloss.Style
+	accent, muted, title, rail, author, highlight lipgloss.Style
+	selectionBG                                   string
 }
 
 func colors(theme string) palette {
 	bold := lipgloss.NewStyle().Bold(true)
+	base := lipgloss.NewStyle()
 	if theme == "mono" {
-		return palette{bold, lipgloss.NewStyle(), bold}
+		return palette{accent: bold, muted: base, title: bold, rail: base, author: bold, highlight: bold}
 	}
-	accent, muted := "#6DDFBF", "#95A6BC"
+	accent, muted, rail, link := "#70DCC4", "#A7ABBB", "#677386", "#92BCFF"
+	fill := "#1C282E"
 	if theme == "light" {
-		accent, muted = "#00654D", "#52627A"
+		accent, muted, rail, link = "#142F57", "#556478", "#8B96A3", "#2056AA"
+		fill = "#EAF0F7"
 	}
-	return palette{bold.Foreground(lipgloss.Color(accent)), lipgloss.NewStyle().Foreground(lipgloss.Color(muted)), bold}
+	return palette{
+		accent:      bold.Foreground(lipgloss.Color(accent)),
+		muted:       base.Foreground(lipgloss.Color(muted)),
+		rail:        base.Foreground(lipgloss.Color(rail)),
+		title:       bold,
+		author:      bold.Foreground(lipgloss.Color(link)),
+		highlight:   base.Foreground(lipgloss.Color(accent)),
+		selectionBG: ansi.NewStyle().BackgroundColor(lipgloss.Color(fill)).String(),
+	}
 }
 
-func (m *model) columns() int   { return max(1, min(100, m.width-2)) }
-func (m *model) rows() int      { return max(2, m.height-5) }
+func (m *model) columns() int {
+	l, r := m.railWidths()
+	return max(1, min(maxColumns, m.width-2-l-r))
+}
+func (m *model) rows() int      { return max(2, m.height-m.bodyTop()-footerRows) }
 func (m *model) maxScroll() int { return max(0, len(m.lines)-m.rows()) }
 func (m *model) atLine(row int) int {
 	return max(0, sort.Search(len(m.starts), func(i int) bool { return m.starts[i] > row })-1)
@@ -95,46 +110,50 @@ func (m *model) scrollBy(delta int) {
 func (m *model) reflow() {
 	m.starts = nil
 	m.lines = nil
+	m.media.slots = nil
+	m.refHits = nil
+	p := colors(m.prefs.Theme)
 	for i, it := range m.current.items {
-		if i > 0 {
+		m.starts = append(m.starts, len(m.lines))
+		switch {
+		case it.profile != nil:
+			m.drawProfile(it, p)
+		case it.role == treeNote:
+			m.drawTreeNote(it, p)
+		case it.note:
+			m.drawLinearNote(i, it, p)
+		default:
+			m.lines = append(m.lines, m.itemLines(it)...)
+			m.notePicture(it, 0, m.columns(), "", p)
 			m.lines = append(m.lines, "")
 		}
-		m.starts = append(m.starts, len(m.lines))
-		m.lines = append(m.lines, m.itemLines(it)...)
+	}
+	if len(m.lines) > 0 {
+		m.lines = m.lines[:len(m.lines)-1]
 	}
 	m.ensureVisible()
 }
 
 func (m *model) itemLines(it item) []string {
-	indent := strings.Repeat("  ", min(max(0, it.depth), 5, m.columns()/10))
-	width := max(16, m.columns()-2-len(indent))
+	width := max(8, m.columns())
 	title, body, meta := singleLine(it.title), clean(it.body), singleLine(it.meta)
 	if len(it.urls) > 0 && m.current.screen != links {
 		meta += " · [o] links"
 	}
-	lines := []string{title}
-	if it.note {
-		preview, collapsed := httpx.ASCIINotePreview(width, body, m.current.screen != conversation)
-		if collapsed {
-			meta += " · more"
-		}
-		lines[0] = "+- " + ansi.Truncate(title, width-6, "…") + " "
-		lines[0] += strings.Repeat("-", max(1, width-ansi.StringWidth(lines[0])-1)) + "+"
-		lines = append(lines, preview...)
-		footer := "+- " + ansi.Truncate(meta, width-6, "…") + " "
-		lines = append(lines, footer+strings.Repeat("-", max(1, width-ansi.StringWidth(footer)-1))+"+")
-	} else {
-		if meta != "" {
-			lines = append(lines, meta)
-		}
-		if m.current.screen == article {
-			lines = append(lines, markdown(body, width, m.prefs.Theme)...)
-		} else if body != "" {
-			lines = append(lines, httpx.ASCIITextLines(body, width)...)
-		}
+	if it.avatar != "" || m.current.connections() || (m.current.screen == profile && it.author != "") {
+		title = m.profileHeading(it, colors(m.prefs.Theme))
 	}
-	for i, line := range lines {
-		lines[i] = indent + ansi.Truncate(line, width, "…")
+	lines := []string{title}
+	if meta != "" {
+		if m.current.connections() {
+			meta = "    " + meta
+		}
+		lines = append(lines, meta)
+	}
+	if m.current.screen == article {
+		lines = append(lines, markdown(body, width, m.prefs.Theme)...)
+	} else if body != "" {
+		lines = append(lines, httpx.ASCIITextLines(body, width)...)
 	}
 	return lines
 }
@@ -172,14 +191,26 @@ func (m *model) heading() string {
 	cur := m.current
 	name := string(cur.screen)
 	switch cur.screen {
+	case conversation:
+		name = "Discussion"
+	case followedBy:
+		if cur.profileName != "" {
+			name = cur.profileName + " · Followed by"
+		}
 	case tag:
 		name = "#" + cur.key
 	case search, people:
 		name += " · " + cur.key
 	case profile:
+		if !m.stickyProfileBar() {
+			break
+		}
 		section := cur.section
 		if section == "" {
 			section = "posts"
+		}
+		if cur.profileName != "" {
+			name = cur.profileName
 		}
 		name += " · " + section + " [Tab]"
 	case trending:
@@ -199,7 +230,7 @@ func (m *model) body(p palette) []string {
 		switch {
 		case m.loading && !cur.ready:
 			hint = "Loading " + strings.ToLower(string(cur.screen)) + "…"
-		case m.message != "":
+		case m.message != "" && hint == "":
 			hint = "Press Ctrl+r to retry or h to go back."
 		case hint == "":
 			hint = "Nothing to show yet."
@@ -214,42 +245,69 @@ func (m *model) body(p palette) []string {
 		}
 		index := m.atLine(i)
 		text := m.lines[i]
-		if i == m.starts[index] {
-			if index == cur.index {
-				rows[row] = p.accent.Render("> " + text)
-			} else {
-				rows[row] = p.title.Render("  " + text)
+		start := i == m.starts[index]
+		it := cur.items[index]
+		switch {
+		case it.profile != nil:
+			if offset := i - m.starts[index]; offset < m.profileTitleRows() {
+				text, _ = m.profileTitle(it, p, offset, -1)
 			}
-			continue
-		}
-		if cur.items[index].note && i == m.bottom(index)-1 || !cur.items[index].note && i == m.starts[index]+1 && cur.items[index].meta != "" {
+		case it.note:
+			text = m.noteLine(index, i, p)
+		case start:
+			style := p.title
+			if index == cur.index {
+				style = p.accent.Underline(true)
+			}
+			text = style.Render(text)
+		case i == m.starts[index]+1 && it.meta != "":
 			text = p.muted.Render(text)
 		}
-		prefix := "  "
-		if index == cur.index && row == 0 {
-			prefix = p.accent.Render("> ")
-		}
-		rows[row] = prefix + text
+		rows[row] = text
 	}
+	m.tileLabels(rows, m.bodyTop(), p)
+	m.shadeSelectedNote(rows, p)
 	return rows
+}
+
+func (m *model) topMenu(p palette) string {
+	if m.stickyProfileBar() {
+		menu, _ := m.profileBar(p, -1)
+		return menu
+	}
+	w := m.columns()
+	var nav []string
+	for _, entry := range []struct {
+		key  string
+		name screen
+	}{{"f", feed}, {"t", trending}, {"n", notifications}, {"r", reads}, {"b", bookmarks}, {"p", profile}, {"R", relays}} {
+		style := p.muted
+		if entry.name == m.current.screen {
+			style = p.accent
+		}
+		nav = append(nav, p.author.Render(entry.key)+" "+style.Render(string(entry.name)))
+	}
+	menu := strings.Join(nav, "   ")
+	if ansi.StringWidth(menu) > w {
+		menu = strings.Join(nav, "  ")
+	}
+	if ansi.StringWidth(menu) > w {
+		menu = p.muted.Render("f Feed  t Hot  n Inbox  r Reads  b Saved  p Me  R Relays")
+	}
+	if ansi.StringWidth(menu) > w {
+		menu = p.muted.Render("f Feed   / Search   ? Keys")
+	}
+	return menu
 }
 
 func (m *model) page(p palette) []string {
 	cur, w := m.current, m.columns()
-	title := p.accent.Render("Plain Text Nostr") + "  /  " + p.title.Render(m.heading())
-	npub := nostrx.EncodeNPub(m.viewer.Pubkey)
-	account := "read only · " + ansi.Truncate(npub, 14, "…")
-	if gap := w - ansi.StringWidth(title) - ansi.StringWidth(account); gap >= 2 {
-		title += strings.Repeat(" ", gap) + p.muted.Render(account)
+	title, details := m.header(p)
+	out := []string{title, details}
+	if m.bodyTop() == contentTop {
+		out = append(out, m.topMenu(p))
 	}
-	nav := "f Feed    t Trending    n Notifications    r Reads    b Bookmarks    p Profile    R Relays"
-	if w < ansi.StringWidth(nav) {
-		nav = "f Feed  t Hot  n Inbox  r Reads  b Saved  p Me  R Relays"
-	}
-	if w < ansi.StringWidth(nav) {
-		nav = "f Feed   / Search   ? All keys"
-	}
-	out := []string{title, p.muted.Render(nav), p.muted.Render(strings.Repeat("─", w))}
+	out = append(out, p.rail.Render(strings.Repeat("─", w)))
 	out = append(out, m.body(p)...)
 	status := ""
 	if len(cur.items) > 0 {
@@ -257,8 +315,20 @@ func (m *model) page(p palette) []string {
 		if cur.next != (httpx.Page{}) {
 			status += "   ] older"
 		}
+		if cur.screen == conversation {
+			status += "   " + m.threadHints()
+		}
 		if cur.hint != "" && cur.screen == conversation {
 			status += "   " + cur.hint
+		}
+	}
+	if cur.connections() {
+		status = m.connectionStatus()
+	}
+	if cur.screen == followedBy && cur.ready {
+		status = fmt.Sprintf("People you follow who follow this author · %d known", cur.list.CachedTotal)
+		if cur.list.HasNext || cur.list.HasPrev {
+			status += fmt.Sprintf("   Page %d", cur.list.Page)
 		}
 	}
 	if m.loading && !cur.ready && len(cur.items) != 0 {
@@ -266,38 +336,93 @@ func (m *model) page(p palette) []string {
 	} else if m.loading && cur.ready && !cur.refreshing {
 		status += "   refreshing…"
 	}
+	if m.receipt != "" {
+		status = m.receipt
+	}
 	if m.message != "" {
 		status = singleLine(m.message)
 	}
-	keys := "j/k move   Enter open   h back   a author   o links   / search   ? keys   q quit"
+	if m.follow != nil {
+		status = m.followStatus()
+	}
+	keys := "j/k move   Enter open   h back   s sign in   i images   o links   / search   ? keys   q quit"
+	if m.signer != nil {
+		keys = "j/k move   Enter open   h back   c compose   y reply   i images   v view   s account   ? keys   q quit"
+	}
 	if w < ansi.StringWidth(keys) {
-		keys = "j/k move   Enter open   h back   ? keys   q quit"
+		keys = "j/k move   h back   s sign in   i images   ? keys   q quit"
+		if m.signer != nil {
+			keys = "c compose   y reply   i images   v view   s account   ? keys   q quit"
+		}
+	}
+	if m.sidebar() {
+		keys = "j/k move   Enter open   h back   q quit"
+		if it := m.selected(); it.note {
+			keys = "j/k move   Enter open   h back   a author   v view   q quit"
+			if m.signer != nil && it.replyTarget().event.Kind == nostrx.KindTextNote {
+				keys += "   y reply"
+			}
+		}
 	}
 	if cur.screen == links {
 		keys = "Enter open in browser   h cancel"
+		if m.media.enabled {
+			keys = "Enter view   o browser   h cancel"
+		}
 	}
 	if cur.screen == article {
 		keys = "j/k or PgUp/PgDn scroll   Enter discussion   o links   h back"
 	}
+	if cur.screen == profile {
+		keys = "Tab sections   4 following   5 followers   6 relays   h back"
+	}
+	if cur.connections() {
+		keys = "Enter profile   / filter   [ ] pages   h back   ? keys"
+	}
+	if cur.screen == followedBy {
+		keys = "Enter profile   [ ] pages   h back"
+	}
 	if m.searching {
 		if m.message == "" {
 			status = "Search notes, #tag, @name or a Nostr ID · Esc cancels"
+			if cur.connections() {
+				status = "Filter cached accounts · empty clears · Esc cancels"
+			}
 		}
 		keys = m.input.View()
 	}
-	return append(out, p.muted.Render(status), keys)
-}
-
-func (m *model) login(p palette) []string {
-	w := m.columns()
-	out := make([]string, max(0, (m.height-10)/2))
-	out = append(out, p.accent.Render("Plain Text Nostr")+"   /   read only", p.muted.Render(strings.Repeat("─", w)), "")
-	out = append(out, httpx.ASCIITextLines("Enter your public npub to read your feed. Never paste a private key.", w)...)
-	out = append(out, "", m.input.View(), "", p.muted.Render("Enter continue   Esc quit"))
-	if m.message != "" {
-		out = append(out, httpx.ASCIITextLines(m.message, w)...)
+	if !m.searching {
+		if m.selected().note && m.selected().replyTarget().event.Kind != nostrx.KindTextNote {
+			keys = strings.Replace(keys, "y reply   ", "", 1)
+		}
+		if ansi.StringWidth(keys) > w {
+			keys = "j/k move   Enter open   h back   ? keys"
+		}
+		if w < 40 {
+			keys = "j/k move  h back  ? keys"
+		}
+		if cur.screen == conversation && w >= 55 {
+			keys = "j/k move   Enter focus   h back   v images   ? keys"
+			if m.signer != nil && w >= 65 && m.selected().replyTarget().event.Kind == nostrx.KindTextNote {
+				keys += "   y reply"
+			}
+		}
+		if f := m.follow; f != nil && !f.sending {
+			keys = "Esc cancel"
+			if !f.checked.IsZero() {
+				keys = "Enter confirm   Esc cancel"
+			}
+		}
+		parts := strings.Split(keys, "   ")
+		for i, part := range parts {
+			key, desc, ok := strings.Cut(part, " ")
+			if ok {
+				parts[i] = p.author.Render(key) + " " + p.muted.Render(desc)
+			}
+		}
+		keys = strings.Join(parts, "   ")
 	}
-	return out
+	return append(out, p.muted.Render(status), keys)
 }
 
 func (m *model) View() tea.View {
@@ -306,17 +431,32 @@ func (m *model) View() tea.View {
 	switch {
 	case m.width < 28 || m.height < 10:
 		lines = []string{"Resize to 28 × 10 or larger."}
-	case m.viewer.Pubkey == "":
+	case m.viewer.Pubkey == "" || m.account:
 		lines = m.login(p)
+	case m.draft != nil:
+		lines = m.composeView(p)
+	case m.media.full != nil:
+		lines = m.galleryView(p)
 	default:
 		lines = m.page(p)
 	}
-	padding := strings.Repeat(" ", max(0, (m.width-m.columns())/2))
+	left, width := m.bodyLeft(), m.columns()
+	if m.media.full != nil {
+		width = m.galleryWidth()
+	}
+	if m.sidebar() {
+		lines = m.renderRails(lines, p)
+		_, r := m.railWidths()
+		width = min(m.width, left+width+r) - m.sidebarLeft()
+		left = m.sidebarLeft()
+	}
+	padding := strings.Repeat(" ", left)
 	for i, line := range lines {
-		lines[i] = padding + ansi.Truncate(line, m.columns(), "…")
+		lines[i] = padding + ansi.Truncate(line, width, "…")
 	}
 	view := tea.NewView(strings.Join(lines[:min(m.height, len(lines))], "\n"))
 	view.AltScreen = true
+	m.drawPictures(&view, m.bodyLeft())
 	if m.prefs.Mouse {
 		view.MouseMode = tea.MouseModeCellMotion
 	}

@@ -1460,7 +1460,7 @@ func (s *Store) RepliesTo(ctx context.Context, eventID string, limit int) ([]nos
 	}
 	return s.queryEvents(ctx, `SELECT e.raw_json FROM events e
 		JOIN tags t ON t.event_id = e.id
-		WHERE t.name = 'e' AND t.value = ? AND e.kind = 1
+		WHERE t.name = 'e' AND t.value = ? AND e.kind IN (1, 1111)
 		ORDER BY e.created_at ASC, e.id ASC LIMIT ?`, eventID, limit)
 }
 
@@ -1486,7 +1486,7 @@ func (s *Store) ReplyCounts(ctx context.Context, eventIDs []string) (map[string]
 
 	query := fmt.Sprintf(`SELECT t.value, COUNT(DISTINCT e.id) FROM tags t
 		JOIN events e ON e.id = t.event_id
-		WHERE t.name = 'e' AND t.value IN (%s) AND e.kind = 1
+		WHERE t.name = 'e' AND t.value IN (%s) AND e.kind IN (1, 1111)
 		GROUP BY t.value`, placeholders(len(ids)))
 	args := make([]any, 0, len(ids))
 	for _, id := range ids {

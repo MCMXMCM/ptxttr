@@ -871,6 +871,54 @@ func (s *Store) FollowerPubkeysPage(ctx context.Context, target string, query st
 	return s.followPubkeysPage(ctx, target, query, limit, offset, false)
 }
 
+// A missing public list is different from a published list without an edge.
+type FollowRelationship struct {
+	ViewerKnown, AuthorKnown bool
+	YouFollow, FollowsYou    bool
+}
+
+func (s *Store) FollowRelationship(ctx context.Context, viewer, author string) (FollowRelationship, error) {
+	var rel FollowRelationship
+	err := s.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM events WHERE pubkey=?1 AND kind=?3),
+		EXISTS(SELECT 1 FROM events WHERE pubkey=?2 AND kind=?3),
+		EXISTS(SELECT 1 FROM follow_edges WHERE owner_pubkey=?1 AND target_pubkey=?2),
+		EXISTS(SELECT 1 FROM follow_edges WHERE owner_pubkey=?2 AND target_pubkey=?1)`,
+		viewer, author, nostrx.KindFollowList).Scan(&rel.ViewerKnown, &rel.AuthorKnown, &rel.YouFollow, &rel.FollowsYou)
+	return rel, err
+}
+
+// FollowedBy returns the viewer's direct follows who follow the author.
+// Both sides of the intersection use covering indexes on follow_edges.
+// A missing profile must not hide a known connection.
+func (s *Store) FollowedBy(ctx context.Context, viewer, author string, limit, offset int) ([]nostrx.Profile, int, error) {
+	limit, offset = sanitizeFollowPageBounds(limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT f.owner_pubkey,
+		COALESCE(p.display_name,''), COALESCE(p.name,''), COALESCE(p.nip05,''), COUNT(*) OVER()
+		FROM follow_edges f
+		JOIN follow_edges v ON v.target_pubkey = f.owner_pubkey
+		LEFT JOIN profiles_cache p ON p.pubkey = f.owner_pubkey
+		WHERE f.target_pubkey = ?1 AND v.owner_pubkey = ?2
+			AND f.owner_pubkey NOT IN (?1, ?2)
+		ORDER BY COALESCE(NULLIF(TRIM(p.display_name),''), NULLIF(TRIM(p.name),''),
+			NULLIF(TRIM(p.nip05),''), '~') COLLATE NOCASE, f.owner_pubkey
+		LIMIT ?3 OFFSET ?4`, author, viewer, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var profiles []nostrx.Profile
+	var total int
+	for rows.Next() {
+		var p nostrx.Profile
+		if err := rows.Scan(&p.PubKey, &p.Display, &p.Name, &p.NIP05, &total); err != nil {
+			return nil, 0, err
+		}
+		profiles = append(profiles, p)
+	}
+	return profiles, total, rows.Err()
+}
+
 func (s *Store) followPubkeysPage(ctx context.Context, subject string, query string, limit int, offset int, following bool) (FollowPageResult, error) {
 	if subject == "" {
 		return FollowPageResult{}, nil

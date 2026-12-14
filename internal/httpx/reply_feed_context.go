@@ -119,7 +119,7 @@ func replyContextHTML(profiles map[string]nostrx.Profile, ev nostrx.Event) templ
 
 // repostContextHTML builds safe HTML for the repost banner (no outer wrapper).
 func repostContextHTML(profiles map[string]nostrx.Profile, ev nostrx.Event) template.HTML {
-	if ev.Kind != nostrx.KindRepost {
+	if !ev.IsRepost() {
 		return ""
 	}
 	pk := thread.NormalizeHexEventID(strings.TrimSpace(ev.PubKey))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a standalone terminal reader for each supported platform.
+# Build the standalone terminal client for each supported platform.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ $# -gt 1 || ($# -eq 1 && $1 != --sign) ]]; then
@@ -50,8 +50,10 @@ for os in darwin linux; do
   for arch in arm64 amd64; do
     echo "Building $os/$arch"
     dir="$stage/$os-$arch/ptxttr-tui"
-    mkdir -p "$dir"
+    mkdir -p "$dir/docs/screenshots"
     cp LICENSE README.md "$dir/"
+    cp docs/tui.md docs/desktop.md "$dir/docs/"
+    cp docs/screenshots/tui-*.png "$dir/docs/screenshots/"
     GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "$dir/ptxttr" ./cmd/tui
     GOOS="$os" GOARCH="$arch" notices > "$dir/THIRD_PARTY_NOTICES.txt"
   done

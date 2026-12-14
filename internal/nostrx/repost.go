@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// ParseEmbeddedRepost decodes the NIP-18 embedded note JSON from a kind-6
+// ParseEmbeddedRepost decodes the NIP-18 embedded note JSON from a
 // repost content field. When expectedID is non-empty, the embedded event id
 // must match (after hex normalization).
 func ParseEmbeddedRepost(content string, expectedID string) (Event, bool) {
@@ -18,7 +18,7 @@ func ParseEmbeddedRepost(content string, expectedID string) (Event, bool) {
 		return Event{}, false
 	}
 	switch embedded.Kind {
-	case KindTextNote, KindComment:
+	case KindTextNote, KindComment, KindLongForm, KindPoll, KindHighlight:
 	default:
 		return Event{}, false
 	}

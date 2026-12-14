@@ -1,4 +1,4 @@
-// Command tui is a read-only, in-process Nostr client.
+// Command tui is an in-process Nostr client.
 package main
 
 import (
@@ -22,12 +22,16 @@ import (
 	"ptxt-nstr/internal/nostrx"
 )
 
-const version = "0.1.0"
+const version = "0.2.1"
 
 type preferences struct {
-	NPub  string
-	Theme string
-	Mouse bool
+	NPub          string
+	Theme         string
+	Mouse         bool
+	Images        bool
+	Blossom       string
+	ThreadView    string
+	ImageProtocol string
 }
 
 func publicKey(raw string) (string, error) {
@@ -37,11 +41,28 @@ func publicKey(raw string) (string, error) {
 			return pub, nil
 		}
 	}
-	return "", errors.New("Enter a valid npub public key. Never enter a private key.")
+	return "", errors.New("Expected a valid public npub.")
+}
+
+func (p preferences) protocol() (tea.ImageProtocol, error) {
+	switch p.ImageProtocol {
+	case "", "auto":
+		return tea.ImageProtocolAuto, nil
+	case "kitty":
+		return tea.ImageProtocolKitty, nil
+	case "iterm2":
+		return tea.ImageProtocolITerm2, nil
+	case "sixel":
+		return tea.ImageProtocolSixel, nil
+	case "blocks":
+		return tea.ImageProtocolHalfBlocks, nil
+	default:
+		return tea.ImageProtocolAuto, errors.New("imageProtocol must be auto, kitty, iterm2, sixel or blocks")
+	}
 }
 
 func settings(dir, npub string) (preferences, error) {
-	p := preferences{Theme: "dark"}
+	p := preferences{Theme: "auto", Blossom: defaultBlossom}
 	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err == nil {
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -59,9 +80,15 @@ func settings(dir, npub string) (preferences, error) {
 		}
 	}
 	switch p.Theme {
-	case "dark", "light", "mono":
+	case "auto", "dark", "light", "mono":
 	default:
-		return p, errors.New("theme must be dark, light or mono")
+		return p, errors.New("theme must be auto, dark, light or mono")
+	}
+	if p.ThreadView != "" && p.ThreadView != "thread" && p.ThreadView != "tree" {
+		return p, errors.New("threadView must be thread or tree")
+	}
+	if !validServer(p.Blossom) {
+		return p, errors.New("blossom must be an HTTPS server URL")
 	}
 	return p, nil
 }
@@ -76,7 +103,7 @@ func main() {
 func run() error {
 	dir := flag.String("data-dir", os.Getenv("PTXT_TUI_DATA_DIR"), "terminal cache and config directory")
 	npub := flag.String("npub", os.Getenv("PTXT_TUI_NPUB"), "public npub to read (default: prompt)")
-	showVersion := flag.Bool("version", false, "print the terminal reader version and exit")
+	showVersion := flag.Bool("version", false, "print the terminal client version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("ptxttr " + version)
@@ -93,6 +120,10 @@ func run() error {
 		*dir = filepath.Join(base, "Plain Text Nostr", "tui")
 	}
 	prefs, err := settings(*dir, *npub)
+	if err != nil {
+		return err
+	}
+	protocol, err := prefs.protocol()
 	if err != nil {
 		return err
 	}
@@ -113,7 +144,7 @@ func run() error {
 		return err
 	}
 	// Bubble Tea can return while a command is still running. Cancel pending
-	// reads and wait for any that reached SQLite before closing the core.
+	// operations and wait for any that reached SQLite before closing the core.
 	var active sync.RWMutex
 	load := func(ctx context.Context, v httpx.Viewer, r route) (document, error) {
 		active.RLock()
@@ -125,8 +156,57 @@ func run() error {
 		return read(ctx, core.App, v, r)
 	}
 	m := newModel(ctx, prefs, cfg.DefaultRelays, load)
+	m.readFollows = func(ctx context.Context, v httpx.Viewer) (*nostrx.Event, error) {
+		active.RLock()
+		defer active.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return core.App.FollowListForWrite(ctx, v)
+	}
+	m.publishFollows = func(ctx context.Context, v httpx.Viewer, base string, ev nostrx.Event, auth nostrx.AuthSigner) (nostrx.PublishResult, error) {
+		active.RLock()
+		defer active.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return nostrx.PublishResult{}, err
+		}
+		return core.App.PublishFollowList(ctx, v, base, ev, auth)
+	}
+	m.graph.lookup = func(ctx context.Context, viewer, author string, limit, offset int) (httpx.AuthorConnections, error) {
+		active.RLock()
+		defer active.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return httpx.AuthorConnections{}, err
+		}
+		return core.App.CachedConnections(ctx, viewer, author, limit, offset)
+	}
+	m.fetchActivity = func(ctx context.Context, v httpx.Viewer, ids []string, refresh bool) []nostrx.Event {
+		active.RLock()
+		defer active.RUnlock()
+		if ctx.Err() != nil {
+			return nil
+		}
+		return core.App.NoteActivity(ctx, v, ids, refresh)
+	}
+	m.lookupViewer = func(ctx context.Context, key string) nostrx.Profile {
+		active.RLock()
+		defer active.RUnlock()
+		if ctx.Err() != nil {
+			return nostrx.Profile{}
+		}
+		return core.App.ViewerProfile(ctx, key)
+	}
 	m.prefetch = core.App.PrefetchThread
-	_, err = tea.NewProgram(m).Run()
+	m.publish = func(ctx context.Context, v httpx.Viewer, ev nostrx.Event, auth nostrx.AuthSigner) (nostrx.PublishResult, error) {
+		active.RLock()
+		defer active.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return nostrx.PublishResult{}, err
+		}
+		defer core.App.BeginForeground()()
+		return core.App.PublishNote(ctx, v, ev, auth)
+	}
+	_, err = tea.NewProgram(m, tea.WithImageProtocol(protocol)).Run()
 	cancel()
 	active.Lock()
 	defer active.Unlock()

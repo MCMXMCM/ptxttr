@@ -121,7 +121,7 @@ func (s *Server) refreshRepliesPass(ctx context.Context, eventID string, relays 
 	}
 	s.metrics.Add(metric, 1)
 	result := s.refreshCached(ctx, "thread", eventID, threadTTL, relays, nostrx.Query{
-		Kinds: []int{nostrx.KindTextNote},
+		Kinds: []int{nostrx.KindTextNote, nostrx.KindComment},
 		Tags:  map[string][]string{"e": {eventID}},
 		Limit: 200,
 	})
@@ -161,7 +161,7 @@ func (s *Server) refreshRepliesNIP50(ctx context.Context, eventID string) int {
 	}
 	s.metrics.Add("thread.nip50.fallback", 1)
 	events, err := s.nostr.FetchFrom(ctx, indexer, nostrx.Query{
-		Kinds:  []int{nostrx.KindTextNote},
+		Kinds:  []int{nostrx.KindTextNote, nostrx.KindComment},
 		Search: eventID,
 		Limit:  200,
 	})
