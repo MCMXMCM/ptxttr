@@ -73,7 +73,7 @@ Press `i` to toggle inline photos and avatars. Notes show up to six photos toget
 
 Image mode starts off. Viewing images contacts their HTTPS hosts directly. The viewer accepts JPEGs up to 25 MiB and 64 megapixels. It scales down large photos before caching them in memory and shows the first frame of animated GIFs. Initials hold each author's place until their avatar loads, or when graphics are unavailable.
 
-**Ghostty** supports Kitty graphics. The gallery header shows the detected renderer. Leave `imageProtocol` on `auto` for normal use. If a direct Ghostty session shows “Text fallback”, set `imageProtocol` to `kitty` and restart. Inside tmux, Kitty graphics need `set -g allow-passthrough on`. The other choices are `iterm2`, `sixel` and `blocks`.
+**Rex and Ghostty** support Kitty graphics. Leave `imageProtocol` on `auto` for normal use. Press `v` on a note with an image and look for **Kitty** in the gallery header. “Text fallback” means each character cell shows just two blocks of color. If you see it in a direct Rex or Ghostty session, set `imageProtocol` to `kitty` and restart. Inside tmux, Kitty graphics need `set -g allow-passthrough on`. The other choices are `iterm2`, `sixel` and `blocks`.
 
 ## Terminal settings
 

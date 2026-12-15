@@ -259,6 +259,30 @@ func (p terminalProbe) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return p, nil
 }
 
+func TestRexImageProtocol(t *testing.T) {
+	for _, tt := range []struct {
+		name, terminal, tmux, sty, setting string
+		want                               tea.ImageProtocol
+	}{
+		{"default", "rex", "", "", "", tea.ImageProtocolKitty},
+		{"auto", "Rex", "", "", "auto", tea.ImageProtocolKitty},
+		{"explicit blocks", "rex", "", "", "blocks", tea.ImageProtocolHalfBlocks},
+		{"tmux", "rex", "session", "", "auto", tea.ImageProtocolAuto},
+		{"screen", "rex", "", "session", "", tea.ImageProtocolAuto},
+		{"other terminal", "ghostty", "", "", "", tea.ImageProtocolAuto},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TERM_PROGRAM", tt.terminal)
+			t.Setenv("TMUX", tt.tmux)
+			t.Setenv("STY", tt.sty)
+			got, err := (preferences{ImageProtocol: tt.setting}).protocol()
+			if err != nil || got != tt.want {
+				t.Fatalf("protocol() = %v, %v, want %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestGhosttyDetectionAndFallback(t *testing.T) {
 	m := openSample(t, sampleDiscussion(t, 1, 0, 1))
 	m.key("i")

@@ -47,6 +47,11 @@ func publicKey(raw string) (string, error) {
 func (p preferences) protocol() (tea.ImageProtocol, error) {
 	switch p.ImageProtocol {
 	case "", "auto":
+		// Rex supports Kitty graphics, but Bubble Tea v2.3.0 only accepts
+		// Kitty and Ghostty by name. Leave multiplexer passthrough to its probe.
+		if strings.EqualFold(os.Getenv("TERM_PROGRAM"), "rex") && os.Getenv("TMUX") == "" && os.Getenv("STY") == "" {
+			return tea.ImageProtocolKitty, nil
+		}
 		return tea.ImageProtocolAuto, nil
 	case "kitty":
 		return tea.ImageProtocolKitty, nil
