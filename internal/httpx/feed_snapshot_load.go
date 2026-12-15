@@ -171,7 +171,7 @@ func (s *Server) baseFeedPageFromSnapshotShell(ctx context.Context, req feedRequ
 }
 
 func (s *Server) scheduleFeedSnapshotPersonalizedRebuild(req feedRequest) {
-	if s == nil {
+	if s == nil || s.inProcess {
 		return
 	}
 	decoded, err := nostrx.DecodeIdentifier(req.Pubkey)
@@ -214,7 +214,7 @@ func (s *Server) scheduleFeedSnapshotPersonalizedRebuild(req feedRequest) {
 }
 
 func (s *Server) persistViewerFeedSnapshot(ctx context.Context, req feedRequest, viewer string, data *FeedPageData) {
-	if s == nil || s.store == nil || data == nil || req.Cursor != 0 || req.CursorID != "" || len(data.Feed) == 0 {
+	if s == nil || s.inProcess || s.store == nil || data == nil || req.Cursor != 0 || req.CursorID != "" || len(data.Feed) == 0 {
 		return
 	}
 	key := signedInFeedSnapshotKey(viewer, normalizeFeedSort(req.SortMode), req.WoT, req.Relays)

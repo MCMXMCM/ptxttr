@@ -228,23 +228,16 @@ func (s *Server) handleWarmJob(ctx context.Context, job warmJob) {
 		keys := job.pubkeys
 		if len(keys) > maxAuthors {
 			head, tail := keys[:maxAuthors], keys[maxAuthors:]
-			for i, pubkey := range head {
-				if ctx.Err() != nil {
-					s.requeueWarmAuthorsOnTimeout(ctx, append(append([]string(nil), head[i:]...), tail...), job.relays)
-					return
-				}
-				s.refreshAuthor(ctx, pubkey, job.relays)
+			s.refreshAuthorsBatchWithTTL(ctx, head, job.relays, 10*time.Minute)
+			if ctx.Err() != nil {
+				s.requeueWarmAuthorsOnTimeout(ctx, tail, job.relays)
+				return
 			}
 			s.warmAuthors(tail, job.relays)
 			s.metrics.Add("warm.authors.chunked", 1)
 			return
 		}
-		for _, pubkey := range keys {
-			if ctx.Err() != nil {
-				return
-			}
-			s.refreshAuthor(ctx, pubkey, job.relays)
-		}
+		s.refreshAuthorsBatchWithTTL(ctx, keys, job.relays, 10*time.Minute)
 	case "recent":
 		s.refreshRecent(ctx, job.viewer, job.authors, job.before, job.limit, job.relays, 0)
 	case "noteReplies":
@@ -272,23 +265,16 @@ func (s *Server) handleWarmJob(ctx context.Context, job warmJob) {
 		ids := job.eventIDs
 		if len(ids) > maxNotes {
 			head, tail := ids[:maxNotes], ids[maxNotes:]
-			for i, eventID := range head {
-				if ctx.Err() != nil {
-					s.requeueWarmNotesOnTimeout(ctx, "noteReactions", append(append([]string(nil), head[i:]...), tail...), job.relays)
-					return
-				}
-				s.refreshReactionsForNote(ctx, eventID, job.relays)
+			s.refreshReactionsForNotesBatch(ctx, head, job.relays)
+			if ctx.Err() != nil {
+				s.requeueWarmNotesOnTimeout(ctx, "noteReactions", tail, job.relays)
+				return
 			}
 			s.enqueueWarmNotes("noteReactions", tail, job.relays)
 			s.metrics.Add("warm.noteReactions.chunked", 1)
 			return
 		}
-		for _, eventID := range ids {
-			if ctx.Err() != nil {
-				return
-			}
-			s.refreshReactionsForNote(ctx, eventID, job.relays)
-		}
+		s.refreshReactionsForNotesBatch(ctx, ids, job.relays)
 	case "threadGraph":
 		for _, rootID := range job.eventIDs {
 			if ctx.Err() != nil {

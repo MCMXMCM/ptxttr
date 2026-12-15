@@ -139,6 +139,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(maxOpenConns)
 	db.SetMaxIdleConns(maxIdleConns)
+	if idleTime := durationEnv("PTXT_SQLITE_CONN_MAX_IDLE_TIME", 2*time.Minute); idleTime > 0 {
+		db.SetConnMaxIdleTime(idleTime)
+	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	sidecarSize := positiveIntEnv("PTXT_SIDECAR_LRU_SIZE", 2048)
 	store := &Store{
@@ -614,24 +617,145 @@ func (s *Store) SaveEvent(ctx context.Context, event nostrx.Event) error {
 	return err
 }
 
+// KnownEventSigs returns the stored signature for each event ID already
+// persisted in SQLite. Callers can verify an incoming event's ID hash (SHA-256)
+// and compare signatures against this map to skip redundant Schnorr verification
+// on events that were already verified and saved.
+func (s *Store) KnownEventSigs(ctx context.Context, ids []string) (map[string]string, error) {
+	keys := uniqueNonEmpty(ids)
+	if s == nil || s.db == nil || len(keys) == 0 {
+		return nil, nil
+	}
+	const chunkSize = 500
+	out := make(map[string]string, len(keys))
+	for start := 0; start < len(keys); start += chunkSize {
+		end := min(start+chunkSize, len(keys))
+		chunk := keys[start:end]
+		query := fmt.Sprintf(`SELECT id, sig FROM events WHERE id IN (%s)`, placeholders(len(chunk)))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, sig string
+			if err := rows.Scan(&id, &sig); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = sig
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+type saveEventsStmts struct {
+	insertEvent      *sql.Stmt
+	insertTag        *sql.Stmt
+	upsertRelayEvent *sql.Stmt
+}
+
+func (st *saveEventsStmts) close() {
+	if st.insertEvent != nil {
+		_ = st.insertEvent.Close()
+	}
+	if st.insertTag != nil {
+		_ = st.insertTag.Close()
+	}
+	if st.upsertRelayEvent != nil {
+		_ = st.upsertRelayEvent.Close()
+	}
+}
+
+func (st *saveEventsStmts) eventStmt(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {
+	if st.insertEvent == nil {
+		var err error
+		st.insertEvent, err = tx.PrepareContext(ctx, `INSERT OR IGNORE INTO events
+		(id, pubkey, created_at, kind, content, sig, raw_json, inserted_at, last_accessed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return st.insertEvent, nil
+}
+
+func (st *saveEventsStmts) tagStmt(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {
+	if st.insertTag == nil {
+		var err error
+		st.insertTag, err = tx.PrepareContext(ctx, `INSERT OR REPLACE INTO tags(event_id, idx, name, value, extra) VALUES (?, ?, ?, ?, ?)`)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return st.insertTag, nil
+}
+
+func (st *saveEventsStmts) relayEventStmt(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {
+	if st.upsertRelayEvent == nil {
+		// A newer replaceable event or deletion in this very batch can
+		// invalidate the preflight lookup. Only record sightings for live IDs.
+		var err error
+		st.upsertRelayEvent, err = tx.PrepareContext(ctx, `INSERT INTO relay_events(event_id, relay_url, first_seen, last_seen)
+			SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM events WHERE id = ?1)
+			ON CONFLICT(event_id, relay_url) DO UPDATE SET last_seen = excluded.last_seen`)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return st.upsertRelayEvent, nil
+}
+
 func (s *Store) SaveEvents(ctx context.Context, events []nostrx.Event) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
 	}
-	type preparedEvent struct {
-		event nostrx.Event
-		raw   string
-	}
-	prepared := make([]preparedEvent, 0, len(events))
+	ids := make([]string, 0, len(events))
 	for _, event := range events {
 		if event.ID == "" {
 			return 0, errors.New("event id is required")
+		}
+		ids = append(ids, event.ID)
+	}
+	// Pre-check which IDs are already persisted so duplicate relay responses
+	// skip json.Marshal completely. We still upsert relay_events for existing IDs
+	// when RelayURL is set.
+	existing, _ := s.KnownEventSigs(ctx, ids)
+	type preparedEvent struct {
+		event   nostrx.Event
+		raw     string
+		knownDB bool
+	}
+	prepared := make([]preparedEvent, 0, len(events))
+	seenNew := make(map[string]struct{}, len(events))
+	for _, event := range events {
+		_, alreadyInDB := existing[event.ID]
+		_, alreadyPrepared := seenNew[event.ID]
+		if alreadyInDB || alreadyPrepared {
+			if event.RelayURL == "" {
+				continue
+			}
+			prepared = append(prepared, preparedEvent{event: event, knownDB: true})
+			continue
 		}
 		raw, err := json.Marshal(event)
 		if err != nil {
 			return 0, err
 		}
+		seenNew[event.ID] = struct{}{}
 		prepared = append(prepared, preparedEvent{event: event, raw: string(raw)})
+	}
+	if len(prepared) == 0 {
+		return 0, nil
 	}
 	var dirtyReplyRefs []string
 	var dirtyRelayHintPubkeys []string
@@ -647,9 +771,23 @@ func (s *Store) SaveEvents(ctx context.Context, events []nostrx.Event) (int, err
 			return 0, err
 		}
 		defer func() { _ = tx.Rollback() }()
+		var stmts saveEventsStmts
+		defer stmts.close()
 		saved := 0
 		for _, item := range prepared {
-			inserted, referenced, deletedIDs, err := s.savePreparedEventTx(ctx, tx, item.event, item.raw, now)
+			if item.knownDB {
+				if item.event.RelayURL != "" {
+					stmt, err := stmts.relayEventStmt(ctx, tx)
+					if err != nil {
+						return saved, err
+					}
+					if _, err := stmt.ExecContext(ctx, item.event.ID, item.event.RelayURL, now, now); err != nil {
+						return saved, err
+					}
+				}
+				continue
+			}
+			inserted, referenced, deletedIDs, err := s.savePreparedEventTx(ctx, tx, &stmts, item.event, item.raw, now)
 			if err != nil {
 				return saved, err
 			}
@@ -738,7 +876,7 @@ func latestReplaceableSlotTx(ctx context.Context, tx *sql.Tx, pubkey string, kin
 	return id, createdAt, nil
 }
 
-func (s *Store) savePreparedEventTx(ctx context.Context, tx *sql.Tx, event nostrx.Event, raw string, now int64) (bool, []string, []string, error) {
+func (s *Store) savePreparedEventTx(ctx context.Context, tx *sql.Tx, stmts *saveEventsStmts, event nostrx.Event, raw string, now int64) (bool, []string, []string, error) {
 	if event.ID == "" {
 		return false, nil, nil, errors.New("event id is required")
 	}
@@ -752,9 +890,11 @@ func (s *Store) savePreparedEventTx(ctx context.Context, tx *sql.Tx, event nostr
 			return false, nil, nil, nil
 		}
 	}
-	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO events
-		(id, pubkey, created_at, kind, content, sig, raw_json, inserted_at, last_accessed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	eventStmt, err := stmts.eventStmt(ctx, tx)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	result, err := eventStmt.ExecContext(ctx,
 		event.ID, event.PubKey, event.CreatedAt, event.Kind, event.Content, event.Sig, raw, now, now)
 	if err != nil {
 		return false, nil, nil, err
@@ -765,7 +905,11 @@ func (s *Store) savePreparedEventTx(ctx context.Context, tx *sql.Tx, event nostr
 	}
 	var deletedIDs []string
 	if inserted {
-		if storesTagRows(event.Kind) {
+		if storesTagRows(event.Kind) && len(event.Tags) > 0 {
+			tagStmt, err := stmts.tagStmt(ctx, tx)
+			if err != nil {
+				return false, nil, nil, err
+			}
 			for idx, tag := range event.Tags {
 				if len(tag) < 2 {
 					continue
@@ -775,8 +919,7 @@ func (s *Store) savePreparedEventTx(ctx context.Context, tx *sql.Tx, event nostr
 					encoded, _ := json.Marshal(tag[2:])
 					extra = string(encoded)
 				}
-				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO tags(event_id, idx, name, value, extra) VALUES (?, ?, ?, ?, ?)`,
-					event.ID, idx, tag[0], tag[1], extra); err != nil {
+				if _, err := tagStmt.ExecContext(ctx, event.ID, idx, tag[0], tag[1], extra); err != nil {
 					return false, nil, nil, err
 				}
 			}
@@ -812,10 +955,11 @@ func (s *Store) savePreparedEventTx(ctx context.Context, tx *sql.Tx, event nostr
 		}
 	}
 	if event.RelayURL != "" {
-		_, err = tx.ExecContext(ctx, `INSERT INTO relay_events(event_id, relay_url, first_seen, last_seen)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT(event_id, relay_url) DO UPDATE SET last_seen = excluded.last_seen`,
-			event.ID, event.RelayURL, now, now)
+		relayStmt, err := stmts.relayEventStmt(ctx, tx)
+		if err != nil {
+			return false, nil, nil, err
+		}
+		_, err = relayStmt.ExecContext(ctx, event.ID, event.RelayURL, now, now)
 		if err != nil {
 			return false, nil, nil, err
 		}

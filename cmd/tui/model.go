@@ -81,7 +81,15 @@ type model struct {
 	cancelActivity     context.CancelFunc
 	starts             []int
 	lastRead           time.Time
+	lastInput          time.Time
+	activityMode       string
+	setActivity        func(string)
 }
+
+const (
+	idleReducedAfter = 2 * time.Minute
+	idlePausedAfter  = 10 * time.Minute
+)
 
 func newModel(ctx context.Context, p preferences, relays []string, load loader) *model {
 	input := textinput.New()
@@ -100,11 +108,36 @@ func newModel(ctx context.Context, p preferences, relays []string, load loader) 
 	input.SetStyles(textinput.DefaultStyles(p.Theme != "light"))
 	pub, _ := publicKey(p.NPub)
 	return &model{ctx: ctx, prefs: p, autoTheme: autoTheme, preferTree: p.ThreadView == "tree", media: newPictures(p.Images), viewer: httpx.Viewer{Pubkey: pub, Relays: relays, WoT: httpx.WebOfTrust{Depth: 1}},
-		current: location{route: route{screen: feed}}, load: load, input: input, width: 80, height: 24}
+		current: location{route: route{screen: feed}}, load: load, input: input, width: 80, height: 24, lastInput: time.Now(), activityMode: "foreground"}
 }
 
-func clockTick() tea.Cmd {
-	return tea.Tick(3*time.Second, func(t time.Time) tea.Msg { return tick(t) })
+func (m *model) syncActivity(now time.Time) string {
+	idle := now.Sub(m.lastInput)
+	mode := "foreground"
+	switch {
+	case idle >= idlePausedAfter:
+		mode = "paused"
+	case idle >= idleReducedAfter:
+		mode = "reduced"
+	}
+	if mode != m.activityMode {
+		m.activityMode = mode
+		if m.setActivity != nil {
+			m.setActivity(mode)
+		}
+	}
+	return mode
+}
+
+func (m *model) clockTick() tea.Cmd {
+	interval := 3 * time.Second
+	switch m.activityMode {
+	case "paused":
+		interval = 60 * time.Second
+	case "reduced":
+		interval = 30 * time.Second
+	}
+	return tea.Tick(interval, func(t time.Time) tea.Msg { return tick(t) })
 }
 
 func (m *model) Init() tea.Cmd {
@@ -119,7 +152,7 @@ func (m *model) Init() tea.Cmd {
 }
 
 func (m *model) startSession() tea.Cmd {
-	return tea.Batch(m.reload(), m.loadViewerName(), clockTick())
+	return tea.Batch(m.reload(), m.loadViewerName(), m.clockTick())
 }
 
 // A command captures only its own immutable inputs. A late reply cannot
@@ -360,9 +393,30 @@ func (m *model) focusedNote() string {
 	return ""
 }
 
+func isUserActivityMsg(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.MouseClickMsg, tea.MouseWheelMsg, tea.PasteMsg, tea.WindowSizeMsg:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	wasPaused := false
+	if isUserActivityMsg(msg) {
+		wasPaused = m.activityMode == "paused"
+		m.lastInput = time.Now()
+		m.syncActivity(m.lastInput)
+	}
 	before := m.focusedNote()
 	model, cmd := m.update(msg)
+	if wasPaused && cmd == nil && m.current.ready && !m.loading && !m.searching && m.draft == nil && m.media.full == nil && !m.account && m.current.page == (httpx.Page{}) && time.Since(m.lastRead) >= 30*time.Second {
+		switch m.current.screen {
+		case feed, conversation, trending:
+			cmd = m.reload()
+		}
+	}
 	if f := m.follow; f != nil && !f.sending && (m.followTarget().author != f.author || m.viewer.Pubkey != f.viewer) {
 		m.cancelFollow()
 	}
@@ -482,21 +536,33 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tick:
+		mode := m.syncActivity(time.Now())
+		if mode == "paused" {
+			return m, m.clockTick()
+		}
 		var refresh tea.Cmd
 		cur := m.current
+		feedRefreshInterval := 30 * time.Second
+		if mode == "reduced" {
+			feedRefreshInterval = 2 * time.Minute
+		}
 		if cur.ready && !m.loading && !m.searching && m.draft == nil && m.media.full == nil && !m.account && cur.page == (httpx.Page{}) {
 			switch cur.screen {
 			case profile:
-				if cur.connections() && time.Since(m.lastRead) >= 15*time.Second {
+				if cur.connections() && time.Since(m.lastRead) >= max(15*time.Second, feedRefreshInterval/2) {
 					refresh = m.reload()
 				}
 			case feed, conversation, trending:
-				if len(cur.items) == 0 || (cur.screen == conversation && cur.hint != "") || time.Since(m.lastRead) >= 30*time.Second {
+				if len(cur.items) == 0 || (cur.screen == conversation && cur.hint != "") || time.Since(m.lastRead) >= feedRefreshInterval {
 					refresh = m.reload()
 				}
 			}
 		}
-		return m, tea.Batch(clockTick(), refresh, m.loadViewerName())
+		var viewerCmd tea.Cmd
+		if mode == "foreground" || m.viewerName == "" {
+			viewerCmd = m.loadViewerName()
+		}
+		return m, tea.Batch(m.clockTick(), refresh, viewerCmd)
 	}
 	if ev, ok := msg.(tea.KeyPressMsg); ok && ev.String() == "ctrl+c" {
 		m.stop()

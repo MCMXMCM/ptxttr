@@ -1,6 +1,8 @@
 package nostrx
 
 import (
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,18 @@ import (
 
 	fnostr "fiatjaf.com/nostr"
 )
+
+// KnownEventChecker lets relay ingest look up already-verified event signatures
+// persisted in local storage so repeated relay polls can skip secp256k1 Schnorr
+// verification after confirming the event's SHA-256 ID matches its payload.
+type KnownEventChecker interface {
+	KnownEventSigs(ctx context.Context, ids []string) (map[string]string, error)
+}
+
+type idCheckedRelayEvent struct {
+	relayURL string
+	ev       fnostr.Event
+}
 
 // IngestSource identifies which validation rules apply before an event is
 // accepted into the local cache or API publish path.
@@ -122,57 +136,96 @@ func validateRelayListMetadataForPublish(event Event) error {
 	return nil
 }
 
+// validatedRelayEventWithKnown validates a wire fnostr.Event directly without
+// hex-decoding round-trips. CheckID (SHA-256 over canonical serialization)
+// always runs so a relay cannot spoof content for a known ID; VerifySignature
+// is skipped only when the exact (id, sig) pair is already verified in local storage.
+func validatedRelayEventWithKnown(relayURL string, ev fnostr.Event, knownSigs map[string]string) (Event, bool) {
+	if ev.CreatedAt <= 0 {
+		return Event{}, false
+	}
+	if !ev.CheckID() {
+		return Event{}, false
+	}
+	return idCheckedRelayEvent{relayURL, ev}.verifySignature(knownSigs)
+}
+
+func (item idCheckedRelayEvent) verifySignature(knownSigs map[string]string) (Event, bool) {
+	ev := item.ev
+	idHex := ev.ID.Hex()
+	sigHex := hex.EncodeToString(ev.Sig[:])
+	if knownSig, ok := knownSigs[idHex]; !ok || knownSig == "" || knownSig != sigHex {
+		if !ev.VerifySignature() {
+			return Event{}, false
+		}
+	}
+	event := Event{
+		ID:        idHex,
+		Tags:      make([][]string, 0, len(ev.Tags)),
+		PubKey:    ev.PubKey.Hex(),
+		CreatedAt: int64(ev.CreatedAt),
+		Kind:      int(ev.Kind),
+		Content:   ev.Content,
+		Sig:       sigHex,
+		RelayURL:  item.relayURL,
+	}
+	for _, tag := range ev.Tags {
+		event.Tags = append(event.Tags, []string(tag))
+	}
+	return event, true
+}
+
 // ValidateRelayIngestBatch converts relay wire events, applies IngestFromRelay
 // validation, and returns only valid events in original order.
 func ValidateRelayIngestBatch(relayURL string, rawEvents []fnostr.Event, parallel int) []Event {
-	if len(rawEvents) == 0 {
+	return validateRelayIngestBatchWithKnown(relayURL, rawEvents, parallel, nil)
+}
+
+func validateRelayIngestBatchWithKnown(relayURL string, rawEvents []fnostr.Event, parallel int, knownSigs map[string]string) []Event {
+	return validateRelayBatch(len(rawEvents), parallel, func(i int) (Event, bool) {
+		return validatedRelayEventWithKnown(relayURL, rawEvents[i], knownSigs)
+	})
+}
+
+// Use a bounded number of workers and retain the original relay order.
+func validateRelayBatch(n, parallel int, validate func(int) (Event, bool)) []Event {
+	if n == 0 {
 		return nil
 	}
-	if parallel <= 1 || len(rawEvents) == 1 {
-		out := make([]Event, 0, len(rawEvents))
-		for _, raw := range rawEvents {
-			event, ok := validatedRelayEvent(relayURL, raw)
-			if ok {
-				out = append(out, event)
+	if parallel <= 1 || n == 1 {
+		out := make([]Event, 0, n)
+		for i := range n {
+			if ev, ok := validate(i); ok {
+				out = append(out, ev)
 			}
 		}
 		return out
 	}
 
-	workers := parallel
-	if workers > len(rawEvents) {
-		workers = len(rawEvents)
-	}
-	results := make([]Event, len(rawEvents))
-	valid := make([]bool, len(rawEvents))
-	jobs := make(chan int, len(rawEvents))
-	for idx := range rawEvents {
-		jobs <- idx
+	results := make([]Event, n)
+	jobs := make(chan int, n)
+	for i := range n {
+		jobs <- i
 	}
 	close(jobs)
-
 	var wg sync.WaitGroup
-	for worker := 0; worker < workers; worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobs {
-				event, ok := validatedRelayEvent(relayURL, rawEvents[idx])
-				if ok {
-					results[idx] = event
-					valid[idx] = true
+	for range min(parallel, n) {
+		wg.Go(func() {
+			for i := range jobs {
+				if ev, ok := validate(i); ok {
+					results[i] = ev
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
-
-	out := make([]Event, 0, len(rawEvents))
-	for idx, ok := range valid {
-		if ok {
-			out = append(out, results[idx])
+	out := results[:0]
+	for _, ev := range results {
+		if ev.ID != "" {
+			out = append(out, ev)
 		}
 	}
+	clear(results[len(out):])
 	return out
 }
 

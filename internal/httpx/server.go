@@ -176,6 +176,7 @@ func newServer(cfg config.Config, st *store.Store, nostrClient *nostrx.Client, a
 	server.backgroundMode.Store(int32(desktopBackgroundForeground))
 	nostrClient.SetIngestVerifyParallel(cfg.IngestVerifyParallel)
 	nostrClient.SetNegentropyCache(st)
+	nostrClient.SetKnownEventChecker(st)
 	nostrClient.SetRelayMaxOutboundConns(cfg.RelayMaxOutboundConns)
 	if !server.shareServerMode() {
 		warmWorkers := cfg.WarmWorkers
@@ -275,6 +276,9 @@ func (s *Server) Close() {
 		return
 	}
 	s.Stop()
+	if s.nostr != nil {
+		s.nostr.Close()
+	}
 	done := make(chan struct{})
 	go func() {
 		if s.warmer != nil {

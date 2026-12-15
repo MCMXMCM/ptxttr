@@ -149,3 +149,26 @@ func TestRegisterConnectionHookIsIdempotent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPerConnectionPragmasHonorZeroMmapAndFileTempStore(t *testing.T) {
+	t.Setenv("PTXT_SQLITE_CACHE_KIB", "4096")
+	t.Setenv("PTXT_SQLITE_MMAP_BYTES", "0")
+	t.Setenv("PTXT_SQLITE_TEMP_STORE", "FILE")
+
+	pragmas := perConnectionPragmas()
+	want := map[string]bool{
+		`PRAGMA cache_size=-4096`: false,
+		`PRAGMA mmap_size=0`:      false,
+		`PRAGMA temp_store=FILE`:  false,
+	}
+	for _, p := range pragmas {
+		if _, ok := want[p]; ok {
+			want[p] = true
+		}
+	}
+	for stmt, found := range want {
+		if !found {
+			t.Fatalf("missing pragma %q in %v", stmt, pragmas)
+		}
+	}
+}

@@ -8,6 +8,8 @@ The first feed may take a few seconds while relays return your follows and their
 
 Pause on a feed item to preload its discussion. Enter immediately expands the selected note, then shows cached replies and fills in missing context as relays respond. Opening a note ID that is absent from the cache still requires a relay lookup.
 
+After two minutes without input, the TUI checks for updates less often. After ten minutes it pauses automatic feed refreshes and background maintenance. Typing, scrolling, clicking or resizing the terminal resumes normal activity. Press `Ctrl+r` to refresh on demand.
+
 At 108 columns and 19 rows, the left navigation stays in place across all screens after sign-in. Press the backslash key while browsing to hide or restore it. At 144 columns, the TUI reserves a right sidebar so the center column stays aligned as you navigate. Feed and Trending use that space for the threads with the most replies on the current page. Press `1` through `5` to jump to one.
 
 | Keys | Action |
@@ -76,6 +78,10 @@ Image mode starts off. Viewing images contacts their HTTPS hosts directly. The v
 ## Terminal settings
 
 The TUI keeps `events.sqlite` in `~/Library/Application Support/Plain Text Nostr/tui` on macOS and `$XDG_CONFIG_HOME/Plain Text Nostr/tui` (normally under `~/.config`) on Linux. Set `-data-dir` or `PTXT_TUI_DATA_DIR` to choose another directory. The terminal ignores the server's `PTXT_DB` setting. Keep the cache separate from the desktop app so each process can manage its own background work and pruning.
+
+The default SQLite cache budget is 512 MiB. When the cache reaches its budget, the TUI can prune older cached events. To keep a larger cache, set `PTXT_DB_MAX_BYTES` before launching. For example, `PTXT_DB_MAX_BYTES=2147483648 ./ptxttr` gives the cache a 2 GiB budget. Pruning affects only local copies.
+
+The Go runtime has a soft memory target of 128 MiB. Total process memory can exceed that target, particularly when decoding images. Set `GOMEMLIMIT` or `PTXT_MEMORY_LIMIT_BYTES` to override it.
 
 To skip the prompt in read-only mode, pass `-npub`, set `PTXT_TUI_NPUB`, or put an optional `config.json` in the terminal data directory. Flags take precedence over environment variables and the file. Replace the example value with a public key or omit the `npub` field to keep the prompt.
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -259,5 +260,41 @@ func TestArticleRendersWithoutTerminalLinks(t *testing.T) {
 		if !strings.Contains(ansi.Strip(rendered), "readable") || strings.Contains(rendered, "\x1b]") || strings.Contains(rendered, "[Link](") {
 			t.Fatalf("%s: %q", theme, rendered)
 		}
+	}
+}
+
+func TestIdleActivityThrottlesAndWakesOnInput(t *testing.T) {
+	var modes []string
+	m := newModel(t.Context(), preferences{NPub: nostrx.EncodeNPub(testKey)}, nil, func(context.Context, httpx.Viewer, route) (document, error) {
+		return document{items: []item{{title: "post"}}}, nil
+	})
+	defer m.stop()
+	m.setActivity = func(mode string) { modes = append(modes, mode) }
+	m.accept(loaded{doc: document{items: []item{{title: "post"}}}})
+
+	// After 3 minutes without input: reduced mode, no 30s reload yet.
+	m.lastInput = time.Now().Add(-3 * time.Minute)
+	m.lastRead = time.Now().Add(-45 * time.Second)
+	m.Update(tick(time.Now()))
+	if m.activityMode != "reduced" || m.loading {
+		t.Fatalf("after 3m idle: mode=%q loading=%v, want reduced/false", m.activityMode, m.loading)
+	}
+
+	// After 11 minutes without input: paused mode, never reloads even if stale.
+	m.lastInput = time.Now().Add(-11 * time.Minute)
+	m.lastRead = time.Now().Add(-10 * time.Minute)
+	m.Update(tick(time.Now()))
+	if m.activityMode != "paused" || m.loading {
+		t.Fatalf("after 11m idle: mode=%q loading=%v, want paused/false", m.activityMode, m.loading)
+	}
+
+	// User presses j: immediately returns to foreground and schedules a catch-up reload.
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	if m.activityMode != "foreground" || !m.loading || cmd == nil {
+		t.Fatalf("on wake keypress: mode=%q loading=%v cmd=%v", m.activityMode, m.loading, cmd != nil)
+	}
+	wantModes := []string{"reduced", "paused", "foreground"}
+	if !slices.Equal(modes, wantModes) {
+		t.Fatalf("activity transitions = %v, want %v", modes, wantModes)
 	}
 }

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 
 	"modernc.org/sqlite"
@@ -15,6 +17,17 @@ import (
 // once during migrate would only affect that single migrate-time connection.
 var connHookOnce sync.Once
 
+func sqliteTempStorePragma() string {
+	switch strings.ToUpper(strings.TrimSpace(os.Getenv("PTXT_SQLITE_TEMP_STORE"))) {
+	case "FILE", "1":
+		return "FILE"
+	case "DEFAULT", "0":
+		return "DEFAULT"
+	default:
+		return "MEMORY"
+	}
+}
+
 // perConnectionPragmas returns the PRAGMAs that must be set on every pooled
 // SQLite connection. Database-wide settings (journal_mode=WAL,
 // auto_vacuum=INCREMENTAL) are intentionally left in migrate.
@@ -24,14 +37,14 @@ var connHookOnce sync.Once
 // PTXT_SQLITE_MAX_OPEN_CONNS churn) without restarting.
 func perConnectionPragmas() []string {
 	cacheKiB := positiveIntEnv("PTXT_SQLITE_CACHE_KIB", 32768)
-	mmapBytes := positiveInt64Env("PTXT_SQLITE_MMAP_BYTES", 134217728)
+	mmapBytes := nonNegativeInt64Env("PTXT_SQLITE_MMAP_BYTES", 134217728)
 	walAutoCheckpointPages := positiveIntEnv("PTXT_SQLITE_WAL_AUTOCHECKPOINT_PAGES", 800)
 	busyTimeoutMS := positiveIntEnv("PTXT_SQLITE_BUSY_TIMEOUT_MS", 5000)
 	return []string{
 		`PRAGMA foreign_keys=ON`,
 		`PRAGMA synchronous=NORMAL`,
 		fmt.Sprintf(`PRAGMA cache_size=-%d`, cacheKiB),
-		`PRAGMA temp_store=MEMORY`,
+		fmt.Sprintf(`PRAGMA temp_store=%s`, sqliteTempStorePragma()),
 		fmt.Sprintf(`PRAGMA mmap_size=%d`, mmapBytes),
 		fmt.Sprintf(`PRAGMA wal_autocheckpoint=%d`, walAutoCheckpointPages),
 		fmt.Sprintf(`PRAGMA busy_timeout=%d`, busyTimeoutMS),

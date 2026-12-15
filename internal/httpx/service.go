@@ -1625,6 +1625,125 @@ func (s *Server) refreshAuthorWithTTL(ctx context.Context, pubkey string, relays
 	_ = s.store.MarkHydrationAttempt(ctx, "relayHints", pubkey, result >= 0, 5*time.Minute)
 }
 
+// refreshAuthorsBatchWithTTL fetches replaceable metadata (kinds 0, 3, 10000,
+// 10002) for multiple stale authors in batched Nostr REQ queries instead of
+// dialing relays once per author.
+func (s *Server) refreshAuthorsBatchWithTTL(ctx context.Context, pubkeys []string, relays []string, ttl time.Duration) {
+	if s == nil || s.store == nil || s.nostr == nil || len(pubkeys) == 0 {
+		return
+	}
+	ttl = positiveDuration(ttl, 10*time.Minute)
+	keys := uniqueNonEmptyStable(pubkeys)
+	stale := make([]string, 0, len(keys))
+	for _, pubkey := range keys {
+		if s.store.ShouldRefresh(ctx, "author", pubkey, ttl) {
+			stale = append(stale, pubkey)
+		}
+	}
+	if len(stale) == 0 {
+		return
+	}
+	if len(stale) == 1 {
+		s.refreshAuthorWithTTL(ctx, stale[0], relays, ttl)
+		return
+	}
+	merged := make([]string, 0, len(relays)+len(s.cfg.DefaultRelays)+len(s.cfg.MetadataRelays))
+	merged = append(merged, relays...)
+	merged = append(merged, s.cfg.DefaultRelays...)
+	merged = append(merged, s.cfg.MetadataRelays...)
+	maxRelays := s.cfg.OutboxMaxRelaysPerAuthor
+	if maxRelays <= 0 {
+		maxRelays = nostrx.MaxRelays
+	}
+	relayList := s.nostr.FilterAvailableRelays(nostrx.NormalizeRelayList(merged, maxRelays))
+	if len(relayList) == 0 {
+		// Authors may still have individual write relays in the local cache.
+		for _, pubkey := range stale {
+			if ctx.Err() != nil {
+				return
+			}
+			s.refreshAuthorWithTTL(ctx, pubkey, relays, ttl)
+		}
+		return
+	}
+	const authorBatchSize = 32
+	authorKinds := []int{
+		nostrx.KindProfileMetadata,
+		nostrx.KindFollowList,
+		nostrx.KindMuteList,
+		nostrx.KindRelayListMetadata,
+	}
+	for start := 0; start < len(stale); start += authorBatchSize {
+		if ctx.Err() != nil {
+			return
+		}
+		batch := stale[start:min(start+authorBatchSize, len(stale))]
+		limit := min(nostrx.MaxRelayQueryLimit, max(40, len(batch)*6))
+		events, err := s.nostr.FetchFrom(ctx, relayList, nostrx.Query{
+			Authors: batch,
+			Kinds:   authorKinds,
+			Limit:   limit,
+		})
+		ok := err == nil
+		if ok && len(events) > 0 {
+			if _, saveErr := s.store.SaveEvents(ctx, events); saveErr != nil {
+				ok = false
+				if strings.Contains(saveErr.Error(), "SQLITE_BUSY") || strings.Contains(saveErr.Error(), "database is locked") {
+					s.metrics.Add("store.sqlite_busy", 1)
+				}
+				slog.Warn("failed to cache batched author events", "authors", len(batch), "err", saveErr)
+			} else {
+				s.invalidateResolvedAuthorsForEvents(events)
+			}
+		}
+		if ok {
+			s.metrics.Add("refresh.success", 1)
+			s.metrics.Add("refresh.events", int64(len(events)))
+		} else {
+			s.metrics.Add("refresh.error", 1)
+		}
+		profiles := make(map[string]bool, len(batch))
+		for _, ev := range events {
+			if ev.Kind == nostrx.KindProfileMetadata {
+				profiles[ev.PubKey] = true
+			}
+		}
+		var missing []string
+		for _, pubkey := range batch {
+			if ok && !profiles[pubkey] {
+				missing = append(missing, pubkey)
+			}
+		}
+		hintSets, _ := s.store.RelayHintsByUsageForPubkeys(ctx, missing)
+		for _, pubkey := range batch {
+			if ctx.Err() != nil {
+				return
+			}
+			fresh, targeted := ok, false
+			if ok && !profiles[pubkey] {
+				// Keep author-specific hints private to that author. A full batch
+				// can crowd out a quieter account, so allow a targeted retry.
+				set := hintSets[pubkey]
+				hints := nostrx.NormalizeRelayList(append(append(merged, set.Write...), set.All...), maxRelays)
+				if extra := s.nostr.FilterAvailableRelays(excludingStrings(hints, relayList)); len(extra) != 0 {
+					targeted = true
+					fresh = s.refreshCached(ctx, "author", pubkey, ttl, extra, nostrx.Query{
+						Authors: []string{pubkey}, Kinds: authorKinds, Limit: 40,
+					}) >= 0
+				} else if len(events) == limit {
+					fresh = false
+				}
+			}
+			if fresh && !targeted {
+				s.store.MarkRefreshed(ctx, "author", pubkey)
+			}
+			_ = s.store.MarkHydrationAttempt(ctx, "profile", pubkey, fresh, 2*time.Minute)
+			_ = s.store.MarkHydrationAttempt(ctx, "followGraph", pubkey, fresh, 2*time.Minute)
+			_ = s.store.MarkHydrationAttempt(ctx, "relayHints", pubkey, fresh, 5*time.Minute)
+		}
+	}
+}
+
 // refreshRecent fetches note timeline kinds before `before`; non-zero sinceUnix sets relay filter Since.
 func (s *Server) refreshRecent(ctx context.Context, viewer string, authors []string, before int64, limit int, relays []string, sinceUnix int64) int {
 	if before <= 0 {

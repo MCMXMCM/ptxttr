@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +35,8 @@ type Client struct {
 	penaltyMu            sync.Mutex
 	relayPolicy          map[string]relayPolicyState
 	negentropy           NegentropyCache
+	knownEvents          KnownEventChecker
+	pool                 *relayConnPool
 
 	outboundInitOnce sync.Once
 	outboundMu       sync.Mutex
@@ -165,7 +168,24 @@ func NewClient(relays []string, timeout time.Duration) *Client {
 		timeout:     timeout,
 		relaysByURL: make(map[string]*relayMetrics),
 		relayPolicy: make(map[string]relayPolicyState),
+		pool:        newRelayConnPool(),
 	}
+}
+
+// Close closes all persistent relay WebSocket connections owned by the client.
+func (c *Client) Close() {
+	if c != nil {
+		c.connPool().close()
+	}
+}
+
+// SetKnownEventChecker wires a local store signature lookup so repeated relay
+// fetches can skip secp256k1 verification on already-cached events once CheckID passes.
+func (c *Client) SetKnownEventChecker(checker KnownEventChecker) {
+	if c == nil {
+		return
+	}
+	c.knownEvents = checker
 }
 
 // FilterAvailableRelays returns relays that are not currently in policy backoff.
@@ -357,6 +377,12 @@ func (c *Client) FetchFrom(ctx context.Context, relays []string, query Query) ([
 		return nil, errors.New("refusing unconstrained relay query")
 	}
 	var events []Event
+	var rawBatch []idCheckedRelayEvent
+	type signatureKey struct {
+		id  fnostr.ID
+		sig [64]byte
+	}
+	seen := make(map[signatureKey]struct{}, query.Limit)
 	var eventsMu sync.Mutex
 	var wg sync.WaitGroup
 	negFilter, negErr := NegentropyFilterFromQuery(query)
@@ -372,6 +398,7 @@ func (c *Client) FetchFrom(ctx context.Context, relays []string, query Query) ([
 			c.metrics.relayAttempts.Add(1)
 			c.recordRelayAttempt(relayURL)
 			var relayEvents []Event
+			var rawEvents []fnostr.Event
 			var err error
 			if negTry {
 				negBudget := c.timeout / 3
@@ -385,12 +412,12 @@ func (c *Client) FetchFrom(ctx context.Context, relays []string, query Query) ([
 				if err != nil {
 					c.recordNegentropyError(negentropyFailReason(err))
 					c.metrics.negentropyFallback.Add(1)
-					relayEvents, err = c.fetchRelay(ctx, relayURL, filter, query.Limit)
+					rawEvents, err = c.fetchRelayRaw(ctx, relayURL, filter, query.Limit, false)
 				} else {
 					c.metrics.negentropyOk.Add(1)
 				}
 			} else {
-				relayEvents, err = c.fetchRelay(ctx, relayURL, filter, query.Limit)
+				rawEvents, err = c.fetchRelayRaw(ctx, relayURL, filter, query.Limit, false)
 			}
 			if err != nil {
 				c.metrics.relayFailures.Add(1)
@@ -410,20 +437,60 @@ func (c *Client) FetchFrom(ctx context.Context, relays []string, query Query) ([
 				return
 			}
 			c.clearRelayPolicyRejection(relayURL)
-			c.metrics.eventsSeen.Add(uint64(len(relayEvents)))
-			c.recordRelayEvents(relayURL, len(relayEvents))
-			if len(relayEvents) == 0 {
+			if len(relayEvents) > 0 {
+				c.metrics.eventsSeen.Add(uint64(len(relayEvents)))
+				c.recordRelayEvents(relayURL, len(relayEvents))
+				eventsMu.Lock()
+				events = append(events, relayEvents...)
+				if len(events) > maxAccumulated {
+					events = events[:maxAccumulated]
+				}
+				eventsMu.Unlock()
 				return
 			}
+			if len(rawEvents) == 0 {
+				return
+			}
+			// A bad payload or signature from one relay must not hide a valid
+			// copy from another. Hash outside the lock, then coalesce exact
+			// (ID, signature) pairs before the expensive signature check.
+			rawEvents = slices.DeleteFunc(rawEvents, func(ev fnostr.Event) bool {
+				return ev.CreatedAt <= 0 || !ev.CheckID()
+			})
 			eventsMu.Lock()
-			events = append(events, relayEvents...)
-			if len(events) > maxAccumulated {
-				events = events[:maxAccumulated]
+			for _, raw := range rawEvents {
+				if len(rawBatch) >= maxAccumulated {
+					break
+				}
+				key := signatureKey{raw.ID, raw.Sig}
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+				rawBatch = append(rawBatch, idCheckedRelayEvent{relayURL: relayURL, ev: raw})
 			}
 			eventsMu.Unlock()
 		}(relayURL)
 	}
 	wg.Wait()
+
+	if len(rawBatch) > 0 {
+		knownSigs := c.lookupKnownSigsForRaw(ctx, rawBatch)
+		validated := validateRelayBatch(len(rawBatch), c.ingestVerifyParallel, func(i int) (Event, bool) {
+			return rawBatch[i].verifySignature(knownSigs)
+		})
+		if len(validated) > 0 {
+			c.metrics.eventsSeen.Add(uint64(len(validated)))
+			perRelay := make(map[string]int, len(relays))
+			for _, ev := range validated {
+				perRelay[ev.RelayURL]++
+			}
+			for relayURL, count := range perRelay {
+				c.recordRelayEvents(relayURL, count)
+			}
+			events = append(events, validated...)
+		}
+	}
 
 	events = DedupeEvents(events, query.Limit)
 	c.metrics.eventsReturned.Add(uint64(len(events)))
@@ -612,107 +679,17 @@ func (c *Client) fetchRelay(ctx context.Context, relayURL string, filter fnostr.
 // When reading before replacing a whole list, an interrupted or rejected
 // subscription must never look like an empty result.
 func (c *Client) fetchRelayBatch(ctx context.Context, relayURL string, filter fnostr.Filter, limit int, strict bool) ([]Event, error) {
-	if err := c.acquireOutbound(ctx); err != nil {
+	rawEvents, err := c.fetchRelayRaw(ctx, relayURL, filter, limit, strict)
+	if len(rawEvents) == 0 {
 		return nil, err
 	}
-	defer c.releaseOutbound()
-	conn, _, err := websocket.Dial(ctx, relayURL, defaultRelayDialOptions())
+	events := c.validateRelayBatchWithKnown(ctx, relayURL, rawEvents)
 	if err != nil {
-		return nil, err
+		if strict {
+			return nil, err
+		}
+		return events, err
 	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "query complete") }()
-	conn.SetReadLimit(4 << 20)
-
-	subID := "ptxt-" + randomHex(8)
-	req, err := json.Marshal([]any{"REQ", subID, filter})
-	if err != nil {
-		return nil, err
-	}
-	if err := conn.Write(ctx, websocket.MessageText, req); err != nil {
-		return nil, err
-	}
-
-	var rawEvents []fnostr.Event
-	for len(rawEvents) < limit {
-		msgType, msg, err := conn.Read(ctx)
-		if err != nil {
-			if !strict && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, io.EOF)) {
-				break
-			}
-			return c.validateRelayBatch(relayURL, rawEvents), err
-		}
-		if msgType != websocket.MessageText {
-			continue
-		}
-		var envelope []json.RawMessage
-		if err := json.Unmarshal(msg, &envelope); err != nil || len(envelope) < 2 {
-			continue
-		}
-		var typ string
-		if err := json.Unmarshal(envelope[0], &typ); err != nil {
-			continue
-		}
-		switch typ {
-		case "EOSE":
-			if strict {
-				var id string
-				if json.Unmarshal(envelope[1], &id) != nil || id != subID {
-					continue
-				}
-				events := c.validateRelayBatch(relayURL, rawEvents)
-				if len(events) != len(rawEvents) {
-					return nil, errors.New("unverified relay response")
-				}
-				return events, nil
-			}
-			return c.validateRelayBatch(relayURL, rawEvents), nil
-		case "CLOSED":
-			reason := ""
-			if len(envelope) >= 3 {
-				_ = json.Unmarshal(envelope[2], &reason)
-			}
-			if reason != "" {
-				slog.Info("relay CLOSED", "relay", relayURL, "events", len(rawEvents), "reason", reason)
-				if kind, ok := classifyClosedPolicyReason(reason); ok {
-					return c.validateRelayBatch(relayURL, rawEvents), &relayPolicyError{kind: kind, reason: reason}
-				}
-			}
-			if strict {
-				return nil, errors.New("relay closed the subscription")
-			}
-			return c.validateRelayBatch(relayURL, rawEvents), nil
-		case "NOTICE":
-			var notice string
-			_ = json.Unmarshal(envelope[1], &notice)
-			slog.Debug("relay NOTICE", "relay", relayURL, "notice", notice)
-			continue
-		case "AUTH":
-			// NIP-42 challenge. We can't authenticate as a server, so abandon this relay.
-			slog.Info("relay AUTH challenge - skipping (anonymous client)", "relay", relayURL)
-			return c.validateRelayBatch(relayURL, rawEvents), &relayPolicyError{kind: relayPolicyKindAuth, reason: "nip42 challenge"}
-		case "EVENT":
-			if len(envelope) < 3 {
-				if strict {
-					return nil, errors.New("missing event")
-				}
-				continue
-			}
-			var gotSubID string
-			if err := json.Unmarshal(envelope[1], &gotSubID); err != nil || gotSubID != subID {
-				continue
-			}
-			var ev fnostr.Event
-			if err := json.Unmarshal(envelope[2], &ev); err != nil {
-				if strict {
-					return nil, err
-				}
-				continue
-			}
-			rawEvents = append(rawEvents, ev)
-		}
-	}
-	_ = conn.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`["CLOSE","%s"]`, subID)))
-	events := c.validateRelayBatch(relayURL, rawEvents)
 	if strict && len(events) != len(rawEvents) {
 		return nil, errors.New("unverified relay response")
 	}
@@ -737,6 +714,33 @@ func dedupeEventsPreserveOrder(events []Event, limit int) []Event {
 
 func (c *Client) validateRelayBatch(relayURL string, rawEvents []fnostr.Event) []Event {
 	return ValidateRelayIngestBatch(relayURL, rawEvents, c.ingestVerifyParallel)
+}
+
+func (c *Client) validateRelayBatchWithKnown(ctx context.Context, relayURL string, rawEvents []fnostr.Event) []Event {
+	if len(rawEvents) == 0 {
+		return nil
+	}
+	var knownSigs map[string]string
+	if c != nil && c.knownEvents != nil {
+		ids := make([]string, len(rawEvents))
+		for i := range rawEvents {
+			ids[i] = rawEvents[i].ID.Hex()
+		}
+		knownSigs, _ = c.knownEvents.KnownEventSigs(ctx, ids)
+	}
+	return validateRelayIngestBatchWithKnown(relayURL, rawEvents, c.ingestVerifyParallel, knownSigs)
+}
+
+func (c *Client) lookupKnownSigsForRaw(ctx context.Context, items []idCheckedRelayEvent) map[string]string {
+	if c == nil || c.knownEvents == nil || len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, len(items))
+	for i := range items {
+		ids[i] = items[i].ev.ID.Hex()
+	}
+	known, _ := c.knownEvents.KnownEventSigs(ctx, ids)
+	return known
 }
 
 func (c *Client) publishRelay(ctx context.Context, relayURL string, event fnostr.Event, sign AuthSigner) PublishRelayResult {
@@ -1158,12 +1162,7 @@ func EncodeNEventWithKind(id string, pubkey string, kind int) string {
 // validatedRelayEvent converts a wire event, sets relayURL, and checks
 // IngestFromRelay rules. ok is false when the event is dropped as invalid.
 func validatedRelayEvent(relayURL string, ev fnostr.Event) (Event, bool) {
-	e := FromExternalEvent(ev)
-	e.RelayURL = relayURL
-	if err := ValidateIngestEvent(IngestFromRelay, e); err != nil {
-		return Event{}, false
-	}
-	return e, true
+	return validatedRelayEventWithKnown(relayURL, ev, nil)
 }
 
 // FromExternalEvent translates a relay or locally signed event without altering its payload.

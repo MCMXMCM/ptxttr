@@ -1746,9 +1746,18 @@ func replaceMuteListPubkeysTx(ctx context.Context, tx *sql.Tx, event nostrx.Even
 	if _, err := tx.ExecContext(ctx, `DELETE FROM mute_list_pubkeys WHERE owner_pubkey = ?`, event.PubKey); err != nil {
 		return err
 	}
-	for _, target := range nostrx.MuteListPubkeys(&event) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO mute_list_pubkeys(owner_pubkey, muted_pubkey, mute_list_event_id, created_at)
-			VALUES (?, ?, ?, ?)`, event.PubKey, target, event.ID, event.CreatedAt); err != nil {
+	targets := nostrx.MuteListPubkeys(&event)
+	if len(targets) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO mute_list_pubkeys(owner_pubkey, muted_pubkey, mute_list_event_id, created_at)
+			VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	for _, target := range targets {
+		if _, err := stmt.ExecContext(ctx, event.PubKey, target, event.ID, event.CreatedAt); err != nil {
 			return err
 		}
 	}
@@ -1782,22 +1791,42 @@ func replaceFollowEdgesTx(ctx context.Context, tx *sql.Tx, event nostrx.Event) e
 		seen[target] = true
 		targets = append(targets, target)
 	}
-	for _, target := range targets {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO follow_edges(owner_pubkey, target_pubkey, follow_event_id, created_at)
-			VALUES (?, ?, ?, ?)`, event.PubKey, target, event.ID, event.CreatedAt); err != nil {
+	if len(targets) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO follow_edges(owner_pubkey, target_pubkey, follow_event_id, created_at)
+			VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		for _, target := range targets {
+			if _, err := stmt.ExecContext(ctx, event.PubKey, target, event.ID, event.CreatedAt); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		if err := stmt.Close(); err != nil {
 			return err
 		}
 	}
-	for _, hint := range nostrx.FollowRelayHints(&event, 256) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO contact_relay_hints(owner_pubkey, target_pubkey, relay_url, follow_event_id, created_at)
+	hints := nostrx.FollowRelayHints(&event, 256)
+	if len(hints) > 0 {
+		hintStmt, err := tx.PrepareContext(ctx, `INSERT INTO contact_relay_hints(owner_pubkey, target_pubkey, relay_url, follow_event_id, created_at)
 			VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT(owner_pubkey, target_pubkey) DO UPDATE SET
 				relay_url = excluded.relay_url,
 				follow_event_id = excluded.follow_event_id,
 				created_at = excluded.created_at
 			WHERE excluded.created_at > contact_relay_hints.created_at
-				OR (excluded.created_at = contact_relay_hints.created_at AND excluded.follow_event_id > contact_relay_hints.follow_event_id)`,
-			event.PubKey, hint.PubKey, hint.Relay, event.ID, event.CreatedAt); err != nil {
+				OR (excluded.created_at = contact_relay_hints.created_at AND excluded.follow_event_id > contact_relay_hints.follow_event_id)`)
+		if err != nil {
+			return err
+		}
+		for _, hint := range hints {
+			if _, err := hintStmt.ExecContext(ctx, event.PubKey, hint.PubKey, hint.Relay, event.ID, event.CreatedAt); err != nil {
+				_ = hintStmt.Close()
+				return err
+			}
+		}
+		if err := hintStmt.Close(); err != nil {
 			return err
 		}
 	}

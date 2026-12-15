@@ -30,6 +30,60 @@ func (s *Server) refreshReactionsForNote(ctx context.Context, eventID string, re
 	_ = s.store.MarkHydrationAttempt(ctx, "noteReactions", eventID, result >= 0, noteReactionsHydrationRetryWindow)
 }
 
+func (s *Server) refreshReactionsForNotesBatch(ctx context.Context, eventIDs []string, relays []string) {
+	if s == nil || s.store == nil || s.nostr == nil || len(eventIDs) == 0 {
+		return
+	}
+	ids := uniqueNonEmptyStable(eventIDs)
+	stale := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if s.store.ShouldRefresh(ctx, "noteReactions", id, 10*time.Minute) {
+			stale = append(stale, id)
+		}
+	}
+	if len(stale) == 0 {
+		return
+	}
+	if len(stale) == 1 {
+		s.refreshReactionsForNote(ctx, stale[0], relays)
+		return
+	}
+	const reactionBatchSize = 16
+	for start := 0; start < len(stale); start += reactionBatchSize {
+		if ctx.Err() != nil {
+			return
+		}
+		batch := stale[start:min(start+reactionBatchSize, len(stale))]
+		limit := min(nostrx.MaxRelayQueryLimit, max(80, len(batch)*40))
+		events, err := s.nostr.FetchFrom(ctx, relays, nostrx.Query{
+			Kinds: []int{nostrx.KindReaction},
+			Tags:  map[string][]string{"e": batch},
+			Limit: limit,
+		})
+		ok := err == nil
+		if ok && len(events) > 0 {
+			if _, saveErr := s.store.SaveEvents(ctx, events); saveErr != nil {
+				ok = false
+			}
+		}
+		// One popular note can fill the entire response. Leave missing
+		// targets eligible for their own refresh in that case.
+		covered := make(map[string]bool, len(batch))
+		if len(events) == limit {
+			for _, ev := range events {
+				covered[nostrx.ReactionLastETagID(ev)] = true
+			}
+		}
+		for _, id := range batch {
+			fresh := ok && (len(events) < limit || covered[id])
+			if fresh {
+				s.store.MarkRefreshed(ctx, "noteReactions", id)
+			}
+			_ = s.store.MarkHydrationAttempt(ctx, "noteReactions", id, fresh, noteReactionsHydrationRetryWindow)
+		}
+	}
+}
+
 func (s *Server) threadRepliesPage(ctx context.Context, cursor int64, cursorID string, limit int, storeOnly bool, relays []string, parentIDs ...string) ([]nostrx.Event, int64, string, bool) {
 	defer s.observe("thread.replies_sql", time.Now())
 	if limit <= 0 {

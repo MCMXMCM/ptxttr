@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -80,6 +81,26 @@ func (s *Server) setDesktopBackgroundMode(mode desktopBackgroundMode) desktopBac
 	previous := desktopBackgroundMode(s.backgroundMode.Swap(int32(mode)))
 	s.backgroundActive.Store(mode != desktopBackgroundPaused)
 	return previous
+}
+
+// SetLocalActivityMode lets an in-process UI (such as the terminal client)
+// switch background workers between "foreground", "reduced", and "paused".
+func (s *Server) SetLocalActivityMode(mode string) {
+	if s == nil || !s.runtimeCapabilities().DesktopShell {
+		return
+	}
+	var next desktopBackgroundMode
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "foreground":
+		next = desktopBackgroundForeground
+	case "reduced":
+		next = desktopBackgroundReduced
+	case "paused":
+		next = desktopBackgroundPaused
+	default:
+		return
+	}
+	s.setDesktopBackgroundMode(next)
 }
 
 func (s *Server) maintenanceGate(lane maintenanceLane) *atomic.Bool {

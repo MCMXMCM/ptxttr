@@ -424,6 +424,30 @@ func TestReplaceableHistoryPruneRemovesOlderProfiles(t *testing.T) {
 	}
 }
 
+func TestDuplicateRelaySightingsRespectReplacementInSameBatch(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t, ctx)
+	st.SetReplaceableHistory(false)
+	old := event("profile-old", "alice", 1, nostrx.KindProfileMetadata, nil)
+	current := event("profile-new", "alice", 2, nostrx.KindProfileMetadata, nil)
+	if err := st.SaveEvent(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	another := current
+	another.RelayURL = "wss://second.example"
+	if n, err := st.SaveEvents(ctx, []nostrx.Event{current, old, another}); err != nil || n != 1 {
+		t.Fatalf("saved %d, err %v", n, err)
+	}
+	var total, live int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(events.id)
+		FROM relay_events LEFT JOIN events ON events.id=relay_events.event_id`).Scan(&total, &live); err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || live != 2 {
+		t.Fatalf("expected two relay sightings for the current event, got %d total and %d live", total, live)
+	}
+}
+
 func TestReplaceableHistoryPruneSkipsStaleProfilesArrivingLate(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t, ctx)

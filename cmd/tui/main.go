@@ -22,7 +22,7 @@ import (
 	"ptxt-nstr/internal/nostrx"
 )
 
-const version = "0.2.2"
+const version = "0.2.3"
 
 type preferences struct {
 	NPub          string
@@ -133,6 +133,7 @@ func run() error {
 
 	// Keep worker logs off the alternate screen. Startup failures still reach stderr.
 	slog.SetDefault(slog.New(slog.DiscardHandler))
+	apprun.ApplyTUIDefaults()
 	apprun.ApplyLocalDefaults()
 	memlimit.ApplyDefaultFromEnv()
 	cfg := config.Load()
@@ -197,6 +198,7 @@ func run() error {
 		return core.App.ViewerProfile(ctx, key)
 	}
 	m.prefetch = core.App.PrefetchThread
+	m.setActivity = core.App.SetLocalActivityMode
 	m.publish = func(ctx context.Context, v httpx.Viewer, ev nostrx.Event, auth nostrx.AuthSigner) (nostrx.PublishResult, error) {
 		active.RLock()
 		defer active.RUnlock()

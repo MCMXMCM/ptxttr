@@ -6,24 +6,68 @@ import (
 	"strings"
 )
 
-// reachablePubkeysWithinSQL must stay a single SELECT so SQLite evaluates the
-// recursive CTE under one implicit snapshot. Numbered params: ?1 owner hex,
-// ?2 clamped max depth (hop count).
-const reachablePubkeysWithinSQL = `
-WITH RECURSIVE reach(pubkey, depth) AS (
-  SELECT target_pubkey, 1
+// Single-SELECT hop-deduplicated queries for depths 1..MaxDepth so SQLite
+// evaluates each call under one implicit WAL snapshot without re-expanding
+// previously visited pubkeys across paths.
+const (
+	reachablePubkeysDepth1SQL = `
+SELECT target_pubkey
+  FROM follow_edges
+ WHERE owner_pubkey = ?1 AND target_pubkey != ?1
+ ORDER BY target_pubkey ASC`
+
+	reachablePubkeysDepth2SQL = `
+WITH hop1(pubkey) AS (
+  SELECT target_pubkey
     FROM follow_edges
    WHERE owner_pubkey = ?1 AND target_pubkey != ?1
-  UNION
-  SELECT fe.target_pubkey, r.depth + 1
+),
+hop2(pubkey) AS (
+  SELECT DISTINCT fe.target_pubkey
     FROM follow_edges fe
-    JOIN reach r ON r.pubkey = fe.owner_pubkey
-   WHERE r.depth < ?2 AND fe.target_pubkey != ?1
+    JOIN hop1 h1 ON fe.owner_pubkey = h1.pubkey
+   WHERE fe.target_pubkey != ?1
+     AND fe.target_pubkey NOT IN (SELECT pubkey FROM hop1)
 )
 SELECT pubkey
-  FROM reach
- GROUP BY pubkey
- ORDER BY MIN(depth) ASC, pubkey ASC`
+  FROM (
+    SELECT pubkey, 1 AS d FROM hop1
+    UNION ALL
+    SELECT pubkey, 2 AS d FROM hop2
+  )
+ ORDER BY d ASC, pubkey ASC`
+
+	reachablePubkeysDepth3SQL = `
+WITH hop1(pubkey) AS (
+  SELECT target_pubkey
+    FROM follow_edges
+   WHERE owner_pubkey = ?1 AND target_pubkey != ?1
+),
+hop2(pubkey) AS (
+  SELECT DISTINCT fe.target_pubkey
+    FROM follow_edges fe
+    JOIN hop1 h1 ON fe.owner_pubkey = h1.pubkey
+   WHERE fe.target_pubkey != ?1
+     AND fe.target_pubkey NOT IN (SELECT pubkey FROM hop1)
+),
+hop3(pubkey) AS (
+  SELECT DISTINCT fe.target_pubkey
+    FROM follow_edges fe
+    JOIN hop2 h2 ON fe.owner_pubkey = h2.pubkey
+   WHERE fe.target_pubkey != ?1
+     AND fe.target_pubkey NOT IN (SELECT pubkey FROM hop1)
+     AND fe.target_pubkey NOT IN (SELECT pubkey FROM hop2)
+)
+SELECT pubkey
+  FROM (
+    SELECT pubkey, 1 AS d FROM hop1
+    UNION ALL
+    SELECT pubkey, 2 AS d FROM hop2
+    UNION ALL
+    SELECT pubkey, 3 AS d FROM hop3
+  )
+ ORDER BY d ASC, pubkey ASC`
+)
 
 // dbQuerier is the read-only surface shared by *sql.DB and *sql.Tx that
 // scanReachablePubkeysWithin needs. Keeping the helper polymorphic lets the
@@ -36,8 +80,7 @@ type dbQuerier interface {
 // ReachablePubkeysWithin returns distinct pubkeys reachable from owner within
 // depth hops over follow_edges after ClampDepth. Results are ordered by minimum
 // hop distance, then pubkey ascending (not parent-discovery order like a
-// hand-rolled BFS). The CTE may revisit nodes across paths; work stays bounded by
-// max depth and the outer GROUP BY keeps MIN(depth) per pubkey.
+// hand-rolled BFS).
 //
 // Empty owner, nil store/db, or non-positive depth after clamp yields (nil, nil).
 //
@@ -58,7 +101,16 @@ func (s *Store) ReachablePubkeysWithin(ctx context.Context, owner string, depth 
 }
 
 func scanReachablePubkeysWithin(ctx context.Context, q dbQuerier, owner string, depth int) ([]string, error) {
-	rows, err := q.QueryContext(ctx, reachablePubkeysWithinSQL, owner, depth)
+	var query string
+	switch ClampDepth(depth) {
+	case 1:
+		query = reachablePubkeysDepth1SQL
+	case 2:
+		query = reachablePubkeysDepth2SQL
+	default:
+		query = reachablePubkeysDepth3SQL
+	}
+	rows, err := q.QueryContext(ctx, query, owner)
 	if err != nil {
 		return nil, err
 	}

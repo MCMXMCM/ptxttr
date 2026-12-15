@@ -60,6 +60,9 @@ func (s *Server) crawlViewerTick() {
 	}
 
 	graphLimit := defaultViewerCrawlerGraphLimit
+	if s.inProcess {
+		graphLimit = 40
+	}
 	timeout := viewerCrawlerPerTickTimeout(s.cfg.RequestTimeout, len(targets)*(graphLimit+1))
 	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
@@ -75,6 +78,9 @@ func (s *Server) crawlViewerTick() {
 	replyWarmLimit := s.cfg.ViewerCrawlerReplyWarmLimit
 	if replyWarmLimit <= 0 {
 		replyWarmLimit = 24
+	}
+	if s.inProcess && replyWarmLimit > 12 {
+		replyWarmLimit = 12
 	}
 
 	var refreshEvents int64
@@ -92,7 +98,8 @@ func (s *Server) crawlViewerTick() {
 		}
 
 		// Direct follows stay hot continuously. Deeper graph owners and their note
-		// cohorts are admitted on durable tier-specific intervals.
+		// cohorts are admitted on durable tier-specific intervals (skipped for the
+		// in-process terminal reader, which only browses direct follows).
 		directMetadataTTL := positiveDuration(s.cfg.ViewerCrawlerDirectMetadataInterval, 15*time.Minute)
 		s.refreshAuthorWithTTL(ctx, viewer, nil, directMetadataTTL)
 		directAuthors, graphErr := s.viewerCrawlerAuthors(ctx, viewer, 1, true)
@@ -103,16 +110,18 @@ func (s *Server) crawlViewerTick() {
 		}
 		noteAuthors := append([]string(nil), directAuthors...)
 		refreshDepth := 0
-		if s.store.ShouldRefresh(ctx, "viewer_graph_d2", viewer, positiveDuration(s.cfg.ViewerCrawlerDegreeTwoInterval, 5*time.Minute)) {
-			refreshDepth = 1
-			if degreeTwo, err := s.viewerCrawlerAuthors(ctx, viewer, 2, true); err == nil {
-				noteAuthors = append(noteAuthors, degreeTwo...)
+		if !s.inProcess {
+			if s.store.ShouldRefresh(ctx, "viewer_graph_d2", viewer, positiveDuration(s.cfg.ViewerCrawlerDegreeTwoInterval, 5*time.Minute)) {
+				refreshDepth = 1
+				if degreeTwo, err := s.viewerCrawlerAuthors(ctx, viewer, 2, true); err == nil {
+					noteAuthors = append(noteAuthors, degreeTwo...)
+				}
 			}
-		}
-		if s.store.ShouldRefresh(ctx, "viewer_graph_d3", viewer, positiveDuration(s.cfg.ViewerCrawlerDegreeThreeInterval, 30*time.Minute)) {
-			refreshDepth = 2
-			if degreeThree, err := s.viewerCrawlerAuthors(ctx, viewer, store.MaxDepth, true); err == nil {
-				noteAuthors = append(noteAuthors, degreeThree...)
+			if s.store.ShouldRefresh(ctx, "viewer_graph_d3", viewer, positiveDuration(s.cfg.ViewerCrawlerDegreeThreeInterval, 30*time.Minute)) {
+				refreshDepth = 2
+				if degreeThree, err := s.viewerCrawlerAuthors(ctx, viewer, store.MaxDepth, true); err == nil {
+					noteAuthors = append(noteAuthors, degreeThree...)
+				}
 			}
 		}
 		directOwners, graphErr := s.viewerCrawlerAuthors(ctx, viewer, 1, false)
@@ -122,48 +131,38 @@ func (s *Server) crawlViewerTick() {
 			continue
 		}
 		selectedDirectOwners := rotateViewerCrawlerAuthors(directOwners, graphLimit, s.viewerGraphCursor.Add(1))
-		for _, author := range selectedDirectOwners {
-			if ctx.Err() != nil {
-				break
-			}
-			s.refreshAuthorWithTTL(ctx, author, nil, directMetadataTTL)
-		}
+		s.refreshAuthorsBatchWithTTL(ctx, selectedDirectOwners, nil, directMetadataTTL)
 		metadataRefreshes := len(selectedDirectOwners)
-		degreeTwoOwners := []string(nil)
-		degreeTwoMetadataTTL := positiveDuration(s.cfg.ViewerCrawlerDegreeTwoMetadataInterval, 6*time.Hour)
-		if s.store.ShouldRefresh(ctx, "viewer_graph_meta_d2", viewer, degreeTwoMetadataTTL) {
-			if owners, err := s.viewerCrawlerAuthors(ctx, viewer, 2, false); err == nil {
-				degreeTwoOwners = excludingStrings(owners, directOwners)
-				selected := rotateViewerCrawlerAuthors(degreeTwoOwners, graphLimit, s.viewerGraphCursor.Add(1))
-				for _, author := range selected {
-					if ctx.Err() != nil {
-						break
-					}
-					s.refreshAuthorWithTTL(ctx, author, nil, degreeTwoMetadataTTL)
+		if !s.inProcess {
+			degreeTwoOwners := []string(nil)
+			degreeTwoMetadataTTL := positiveDuration(s.cfg.ViewerCrawlerDegreeTwoMetadataInterval, 6*time.Hour)
+			if s.store.ShouldRefresh(ctx, "viewer_graph_meta_d2", viewer, degreeTwoMetadataTTL) {
+				if owners, err := s.viewerCrawlerAuthors(ctx, viewer, 2, false); err == nil {
+					degreeTwoOwners = excludingStrings(owners, directOwners)
+					selected := rotateViewerCrawlerAuthors(degreeTwoOwners, graphLimit, s.viewerGraphCursor.Add(1))
+					s.refreshAuthorsBatchWithTTL(ctx, selected, nil, degreeTwoMetadataTTL)
+					metadataRefreshes += len(selected)
+					s.store.MarkRefreshed(ctx, "viewer_graph_meta_d2", viewer)
 				}
-				metadataRefreshes += len(selected)
-				s.store.MarkRefreshed(ctx, "viewer_graph_meta_d2", viewer)
 			}
-		}
-		degreeThreeMetadataTTL := positiveDuration(s.cfg.ViewerCrawlerDegreeThreeMetadataInterval, 24*time.Hour)
-		if s.store.ShouldRefresh(ctx, "viewer_graph_meta_d3", viewer, degreeThreeMetadataTTL) {
-			if owners, err := s.viewerCrawlerAuthors(ctx, viewer, store.MaxDepth, false); err == nil {
-				shallower, _ := s.viewerCrawlerAuthors(ctx, viewer, 2, false)
-				selected := rotateViewerCrawlerAuthors(excludingStrings(owners, shallower), graphLimit, s.viewerGraphCursor.Add(1))
-				for _, author := range selected {
-					if ctx.Err() != nil {
-						break
-					}
-					s.refreshAuthorWithTTL(ctx, author, nil, degreeThreeMetadataTTL)
+			degreeThreeMetadataTTL := positiveDuration(s.cfg.ViewerCrawlerDegreeThreeMetadataInterval, 24*time.Hour)
+			if s.store.ShouldRefresh(ctx, "viewer_graph_meta_d3", viewer, degreeThreeMetadataTTL) {
+				if owners, err := s.viewerCrawlerAuthors(ctx, viewer, store.MaxDepth, false); err == nil {
+					shallower, _ := s.viewerCrawlerAuthors(ctx, viewer, 2, false)
+					selected := rotateViewerCrawlerAuthors(excludingStrings(owners, shallower), graphLimit, s.viewerGraphCursor.Add(1))
+					s.refreshAuthorsBatchWithTTL(ctx, selected, nil, degreeThreeMetadataTTL)
+					metadataRefreshes += len(selected)
+					s.store.MarkRefreshed(ctx, "viewer_graph_meta_d3", viewer)
 				}
-				metadataRefreshes += len(selected)
-				s.store.MarkRefreshed(ctx, "viewer_graph_meta_d3", viewer)
 			}
 		}
 		s.metrics.Add("crawler.viewer.graph_authors", int64(metadataRefreshes))
 
 		noteAuthors = uniqueNonEmptyStrings(noteAuthors)
 		authorLimit := defaultViewerCrawlerAuthorLimit
+		if s.inProcess {
+			authorLimit = 40
+		}
 		selectedAuthors := rotateViewerCrawlerAuthors(noteAuthors, authorLimit, s.viewerNoteCursor.Add(1))
 		s.metrics.Add("crawler.viewer.cohort_authors", int64(len(noteAuthors)))
 		s.metrics.Add("crawler.viewer.note_authors", int64(len(selectedAuthors)))
