@@ -249,8 +249,11 @@ func (m *model) body(p palette) []string {
 		it := cur.items[index]
 		switch {
 		case it.profile != nil:
-			if offset := i - m.starts[index]; offset < m.profileTitleRows() {
-				text, _ = m.profileTitle(it, p, offset, -1)
+			switch i - m.starts[index] {
+			case profileActionsRow:
+				text, _ = m.profileActions(it, p, -1)
+			case profileRelationshipRow:
+				text += p.highlight.Render(m.profileControls(it, p).label)
 			}
 		case it.note:
 			text = m.noteLine(index, i, p)

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,12 +14,85 @@ import (
 	tea "charm.land/bubbletea/v2"
 	nostr "fiatjaf.com/nostr"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"ptxt-nstr/internal/apprun"
 	"ptxt-nstr/internal/config"
 	"ptxt-nstr/internal/httpx"
 	"ptxt-nstr/internal/nostrx"
 )
+
+func TestProfileIdentityLayout(t *testing.T) {
+	m := newModel(t.Context(), preferences{NPub: nostrx.EncodeNPub(testKey), Images: true}, nil, nil)
+	defer m.stop()
+	m.current.route = route{screen: profile, key: testKey}
+	prof := &nostrx.Profile{
+		Display: "River Finch", Picture: "https://example.org/portrait.jpg",
+		NIP05: "r@example.org", Website: "https://example.org", Lud16: "r@pay.example",
+	}
+	it := item{profile: prof, title: prof.Display, author: testKey, avatar: prof.Picture, verified: true, body: "Photographer"}
+	m.accept(loaded{doc: document{items: []item{it}}})
+	p := colors("dark")
+	// Check both sides of the breakpoints where the portrait and contacts
+	// move alongside the key and where the extra spacing fits again.
+	for _, tc := range []struct{ width, gridWidth int }{
+		{28, 25}, {32, 25}, {33, 22}, {41, 22}, {42, 25}, {60, 25},
+		{61, 22}, {63, 22}, {64, 25}, {80, 25}, {108, 25}, {144, 25}, {160, 25},
+	} {
+		width, gridWidth := tc.width, tc.gridWidth
+		m.update(tea.WindowSizeMsg{Width: width, Height: 40})
+		rows := m.body(p)
+		for i, line := range rows {
+			if ansi.StringWidth(line) > m.columns() {
+				t.Fatalf("%d columns, row %d overflows: %q", width, i, ansi.Strip(line))
+			}
+			rows[i] = ansi.Strip(line)
+		}
+		if len(m.media.slots) != 1 {
+			t.Fatalf("expected one portrait at width %d", width)
+		}
+		portrait := m.media.slots[0]
+		if portrait.row != 1 || portrait.x != 0 || !strings.HasSuffix(rows[1], prof.Display) {
+			t.Fatalf("portrait and name do not start together at width %d", width)
+		}
+		keyRow := -1
+		for i, line := range rows {
+			if strings.Contains(line, "npub") {
+				keyRow = i
+				break
+			}
+		}
+		if keyRow < 3 {
+			t.Fatalf("missing npub below name at width %d", width)
+		}
+		grid := npubGrid(nostrx.EncodeNPub(testKey), gridWidth, p)
+		if len(grid) != 4 || ansi.StringWidth(grid[0]) != gridWidth {
+			t.Fatalf("expected a %d-column, four-row npub at width %d", gridWidth, width)
+		}
+		for i, groups := range grid {
+			if !strings.Contains(rows[keyRow+i], ansi.Strip(groups)) {
+				t.Fatalf("lost public key group at width %d: %q", width, rows[keyRow+i])
+			}
+		}
+		contactsAt := keyRow + len(grid)
+		if width >= 61 {
+			if keyRow+len(grid) != portrait.row+portrait.height {
+				t.Fatal("npub and portrait should be bottom-aligned")
+			}
+			contactsAt -= 3
+		}
+		for i, contact := range []string{"✓ r@example.org", "↗ example.org", "₿ r@pay.example"} {
+			before, _, found := strings.Cut(rows[contactsAt+i], contact)
+			if !found || (width >= 61 && ansi.StringWidth(before) != 15+gridWidth+4) {
+				t.Fatalf("misplaced contact at width %d: %q", width, rows[contactsAt+i])
+			}
+		}
+		if rows[contactsAt+4] != it.body {
+			t.Fatalf("biography should start below the identity block at width %d", width)
+		}
+	}
+}
 
 func TestProfileConnections(t *testing.T) {
 	ctx := t.Context()

@@ -76,7 +76,7 @@ func TestProfileFollowControls(t *testing.T) {
 	m.load = func(_ context.Context, _ httpx.Viewer, r route) (document, error) {
 		p := &nostrx.Profile{PubKey: r.key, Display: "Elliot Park"}
 		return document{items: []item{
-			{author: r.key, title: p.Display, profile: p},
+			{author: r.key, title: p.Display, profile: p, urls: []string{"https://example.org"}},
 			{author: other, title: "Someone else", target: route{screen: conversation, key: "note"}},
 		}}, nil
 	}
@@ -130,6 +130,12 @@ func TestProfileFollowControls(t *testing.T) {
 		if !strings.Contains(frame(), "Follows you") || !strings.Contains(frame(), "[ Follow ]") {
 			t.Fatalf("profile controls missing at width %d: %s", width, frame())
 		}
+		rows := strings.Split(frame(), "\n")[m.bodyTop():]
+		name, _, hasName := strings.Cut(rows[1], "Elliot Park")
+		status, _, hasStatus := strings.Cut(rows[2], "Follows you")
+		if !hasName || !hasStatus || ansi.StringWidth(name) != ansi.StringWidth(status) || !strings.Contains(rows[0], "[ Follow ]") {
+			t.Fatalf("expected controls above the name and relationship at width %d: %s", width, frame())
+		}
 		click("[ Follow ]")
 		if m.follow == nil || m.follow.author != owner {
 			t.Fatal("wrong profile action")
@@ -139,6 +145,16 @@ func TestProfileFollowControls(t *testing.T) {
 			t.Fatal("click did not cancel")
 		}
 	}
+	click("[o links]")
+	if m.current.screen != links || m.selected().body != "https://example.org" {
+		t.Fatal("profile links button missed")
+	}
+	pressKey(m, 'h', 0)
+	click("[Enter IDs]")
+	if m.current.screen != identifiers || m.selected().body != nostrx.EncodeNPub(owner) {
+		t.Fatal("profile IDs button missed")
+	}
+	pressKey(m, 'h', 0)
 	pressKey(m, 'j', 0)
 	if m.selected().author != other {
 		t.Fatal("expected a different note author")

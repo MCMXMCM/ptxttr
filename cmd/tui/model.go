@@ -506,10 +506,13 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && m.current.screen == profile && !m.account && !m.searching && m.draft == nil && m.media.full == nil {
-		switch m.profileFollowHit(click) {
+		switch hit := m.profileActionHit(click); hit {
 		case "F":
 			return m, m.key("F")
-		case "enter":
+		case "enter", "o":
+			m.selectIndex(0)
+			return m, m.key(hit)
+		case "confirm":
 			return m, m.confirmFollow()
 		case "esc":
 			m.cancelFollow()

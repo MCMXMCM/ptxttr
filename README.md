@@ -2,7 +2,7 @@
 
 **Read and write on Nostr from your terminal.** `ptxttr` is a keyboard-driven TUI for macOS and Linux. Open a conversation, see who follows the author, and reply with a photo. One standalone Go executable connects directly to relays and keeps a local SQLite cache.
 
-**[Download TUI v0.2.1](#download-and-run)** · [Quick tour](#quick-tour) · [Key guide and settings](docs/tui.md) · [Build from source](#build-from-source)
+**[Download TUI v0.2.2](#download-and-run)** · [Quick tour](#quick-tour) · [Key guide and settings](docs/tui.md) · [Build from source](#build-from-source)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tui-thread-dark.png">
@@ -11,16 +11,16 @@
 
 ## Download and run
 
-Choose a [TUI v0.2.1](https://github.com/MCMXMCM/ptxttr/releases/tag/tui-v0.2.1) archive. Run `uname -m` if you're unsure which processor you have. Both macOS builds are signed with Developer ID and notarized by Apple.
+Choose a [TUI v0.2.2](https://github.com/MCMXMCM/ptxttr/releases/tag/tui-v0.2.2) archive. Run `uname -m` if you're unsure which processor you have. Both macOS builds are signed with Developer ID and notarized by Apple.
 
 | System | Processor | Download |
 | --- | --- | --- |
-| macOS 13+ | Apple silicon (`arm64`) | [ptxttr-darwin-arm64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.1/ptxttr-darwin-arm64.tar.gz) |
-| macOS 13+ | Intel (`x86_64`) | [ptxttr-darwin-amd64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.1/ptxttr-darwin-amd64.tar.gz) |
-| Linux | Intel or AMD (`x86_64`) | [ptxttr-linux-amd64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.1/ptxttr-linux-amd64.tar.gz) |
-| Linux | ARM64 (`aarch64`) | [ptxttr-linux-arm64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.1/ptxttr-linux-arm64.tar.gz) |
+| macOS 13+ | Apple silicon (`arm64`) | [ptxttr-darwin-arm64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.2/ptxttr-darwin-arm64.tar.gz) |
+| macOS 13+ | Intel (`x86_64`) | [ptxttr-darwin-amd64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.2/ptxttr-darwin-amd64.tar.gz) |
+| Linux | Intel or AMD (`x86_64`) | [ptxttr-linux-amd64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.2/ptxttr-linux-amd64.tar.gz) |
+| Linux | ARM64 (`aarch64`) | [ptxttr-linux-arm64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.2/ptxttr-linux-arm64.tar.gz) |
 
-To verify your download, compare the output of `shasum -a 256` on macOS or `sha256sum` on Linux with [SHA256SUMS](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.1/SHA256SUMS). Pass the archive filename to the command.
+To verify your download, compare the output of `shasum -a 256` on macOS or `sha256sum` on Linux with [SHA256SUMS](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.2/SHA256SUMS). Pass the archive filename to the command.
 
 Open a terminal in your downloads folder. This example uses Apple silicon. Substitute the filename you downloaded.
 

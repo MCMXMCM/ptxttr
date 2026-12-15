@@ -177,9 +177,18 @@ func (m *model) stickyProfileBar() bool {
 	return m.current.screen == profile && (m.current.connections() || len(m.starts) == 0 || m.current.scroll >= m.bottom(0))
 }
 
-// Match the web profile's four groups of four characters per row.
+// Four groups of four characters. Tighten the gaps before wrapping the key.
+const (
+	npubCompactWidth = 4*4 + 3*2
+	npubWideWidth    = 4*4 + 3*3
+)
+
 func npubGrid(npub string, width int, p palette) []string {
-	cols := max(1, min(4, (width+2)/6))
+	gap := "  "
+	if width >= npubWideWidth {
+		gap = "   "
+	}
+	cols := max(1, min(4, (width+len(gap))/(4+len(gap))))
 	var rows []string
 	for offset := 0; offset < len(npub); {
 		var cells []string
@@ -194,7 +203,7 @@ func npubGrid(npub string, width int, p palette) []string {
 			cells = append(cells, s)
 			offset = end
 		}
-		rows = append(rows, strings.Join(cells, "  "))
+		rows = append(rows, strings.Join(cells, gap))
 	}
 	return rows
 }
@@ -234,104 +243,123 @@ func portraitRow(it item, row, size int, p palette) string {
 	return p.rail.Render("┆") + mid + p.rail.Render("┆")
 }
 
-func (m *model) profileTitleRows() int {
-	if m.columns() < 60 && m.current.key != m.viewer.Pubkey {
-		return 2
-	}
-	return 1
+func (m *model) profileControls(it item, p palette) followControls {
+	data, _ := m.cachedConnections(it.author)
+	return m.followControls(it.author, data, p)
 }
 
-// Compute the hit area from the same cell widths as the rendered controls.
-// The last button becomes Cancel while the confirmation is open.
-func (m *model) profileTitle(it item, p palette, row, click int) (string, string) {
-	w := m.columns()
-	data, _ := m.cachedConnections(it.author)
-	c := m.followControls(it.author, data, p)
-	twoRows := m.profileTitleRows() == 2
-	actionX := w - ansi.StringWidth(c.action)
-	if c.prompt != "" && ansi.StringWidth(c.prompt)+2 > actionX {
-		c.prompt = p.accent.Render("Enter confirm")
-	}
-	controls, hit := c.action, ""
-	if row == m.profileTitleRows()-1 && click >= actionX && click < w {
-		hit = "F"
-		if c.prompt != "" {
-			hit = "esc"
+// Lay out the actions from the right edge, keeping their click targets in sync.
+func (m *model) profileActions(it item, p palette, click int) (string, string) {
+	c := m.profileControls(it, p)
+	right := m.columns()
+	var line, hit string
+	prepend := func(label, key string) {
+		width := ansi.StringWidth(label)
+		if width == 0 || width > right {
+			return
 		}
+		if click >= right-width && click < right {
+			hit = key
+		}
+		if line != "" {
+			line = "  " + line
+		}
+		line = label + line
+		right -= width + 2
 	}
 	if c.prompt != "" {
-		controls = c.prompt + "  " + controls
-		if row == m.profileTitleRows()-1 && click >= w-ansi.StringWidth(controls) && click < actionX-2 {
-			hit = "enter"
+		prepend(c.action, "esc")
+		if ansi.StringWidth(c.prompt) > right {
+			c.prompt = p.accent.Render("Enter confirm")
 		}
+		prepend(c.prompt, "confirm")
 	} else {
-		reserve := 14 + ansi.StringWidth(c.label) + 3
-		if twoRows {
-			reserve = 0
-		}
-		for _, hint := range []string{"[Enter IDs]", "[o links]"} {
-			if hint == "[o links]" && len(it.urls) == 0 {
-				continue
-			}
-			if reserve+len(hint)+2+ansi.StringWidth(controls) <= w {
-				controls = strings.TrimRight(p.author.Render(hint)+"  "+controls, " ")
-			}
+		prepend(c.action, "F")
+		prepend(p.author.Render("[Enter IDs]"), "enter")
+		if len(it.urls) > 0 {
+			prepend(p.author.Render("[o links]"), "o")
 		}
 	}
-	if twoRows {
-		if row == 1 {
-			return strings.Repeat(" ", max(0, w-ansi.StringWidth(controls))) + controls, hit
-		}
-		controls = ""
-	}
-	available := w - ansi.StringWidth(controls)
-	label := ""
-	if c.label != "" {
-		label = p.rail.Render(" · ") + p.highlight.Render(c.label)
-	}
-	title := ansi.Truncate(singleLine(it.title), max(1, available-ansi.StringWidth(label)-2), "…")
-	return padRight(p.accent.Render(title)+label, available) + controls, hit
+	return strings.Repeat(" ", m.columns()-ansi.StringWidth(line)) + line, hit
 }
 
-func (m *model) profileFollowHit(click tea.MouseClickMsg) string {
-	row := click.Y - m.bodyTop() + m.current.scroll
-	if click.Y < m.bodyTop() || row >= m.profileTitleRows() {
+func (m *model) profileActionHit(click tea.MouseClickMsg) string {
+	if click.Y != m.bodyTop() || m.current.scroll != 0 {
 		return ""
 	}
 	it := m.followTarget()
 	if it.profile == nil {
 		return ""
 	}
-	_, hit := m.profileTitle(it, colors(m.prefs.Theme), row, click.X-m.bodyLeft())
+	_, hit := m.profileActions(it, colors(m.prefs.Theme), click.X-m.bodyLeft())
 	return hit
 }
+
+// Offsets from the start of the profile. The controls and relationship are
+// painted at view time so a cached follow result never shifts the timeline.
+const (
+	profileActionsRow      = 0
+	profileRelationshipRow = 2
+)
 
 func (m *model) drawProfile(it item, p palette) {
 	w := m.columns()
 	prof := it.profile
-	// The relationship and follow action can change without a page reflow.
-	m.lines = append(m.lines, make([]string, m.profileTitleRows())...)
-	// Terminal cells are roughly twice as tall as they are wide.
-	size := min(7, max(4, (w-24)/2))
+	m.lines = append(m.lines, "") // right-aligned actions
+
+	// The portrait uses two terminal columns per row. Preserve all four
+	// groups of the public key even when they must move below the portrait.
+	size := min(7, max(4, (w-npubCompactWidth-1)/2))
 	if m.height < 23 {
 		size = min(size, 5)
 	}
-	sideW := max(10, w-2*size-2)
-	side := profileContacts(prof, it.verified, sideW, p)
-	side = append(side, npubGrid(nostrx.EncodeNPub(it.author), sideW, p)...)
 	if m.media.enabled && it.avatar != "" {
 		m.media.slots = append(m.media.slots, pictureSlot{row: len(m.lines), raw: it.avatar, width: 2 * size, height: size, avatar: true})
 	}
-	h := max(size, len(side))
-	for row := 0; row < h; row++ {
-		face := strings.Repeat(" ", 2*size)
+	nameX := 2*size + 1
+	gridX := nameX
+	if w-nameX < npubCompactWidth {
+		gridX = 0
+	}
+	// Reserve room for the contacts before widening the key.
+	const contactGap, minContactWidth = 4, 18
+	gridWidth := w - gridX
+	beside := gridWidth >= npubCompactWidth+contactGap+minContactWidth
+	if beside {
+		gridWidth -= contactGap + minContactWidth
+	}
+	grid := npubGrid(nostrx.EncodeNPub(it.author), gridWidth, p)
+	gridY := max(2, size-len(grid))
+	if gridX == 0 {
+		gridY = size
+	}
+	contactX := 0
+	if beside && len(grid) > 0 {
+		contactX = gridX + ansi.StringWidth(grid[0]) + contactGap
+	}
+	contacts := profileContacts(prof, it.verified, w-contactX, p)
+	height := gridY + len(grid)
+	contactY := height - len(contacts)
+	for row := range height {
+		var line string
 		if row < size {
-			face = portraitRow(it, row, size, p)
+			line = portraitRow(it, row, size, p)
 		}
-		if j := row - (h - len(side)); j >= 0 {
-			face += "  " + side[j]
+		switch {
+		case row == 0:
+			line += " " + p.accent.Render(ansi.Truncate(singleLine(it.title), max(1, w-nameX), "…"))
+		case row == 1:
+			line += " " // relationship below the name
+		case row >= gridY:
+			line = padRight(line, gridX) + grid[row-gridY]
+			if contactX > 0 && row >= contactY {
+				line = padRight(line, contactX) + contacts[row-contactY]
+			}
 		}
-		m.lines = append(m.lines, face)
+		m.lines = append(m.lines, line)
+	}
+	if contactX == 0 {
+		m.lines = append(m.lines, contacts...)
 	}
 	if strings.TrimSpace(it.body) != "" {
 		if m.height >= 26 {
