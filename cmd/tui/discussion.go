@@ -41,7 +41,7 @@ type discussion struct {
 }
 
 func threadDocument(data httpx.ThreadPageData) document {
-	t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}
+	t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals, data.ReactionViewers}
 	tree := &discussion{byID: make(map[string]int), selected: data.SelectedID}
 	view := data.Thread
 	add := func(e nostrx.Event, parent int, rails uint32) int {

@@ -383,6 +383,21 @@ func (s *Server) PublishNote(ctx context.Context, v Viewer, ev nostrx.Event, aut
 	return s.publishSigned(ctx, s.PlanPublishRelays(ctx, v, ev, nil), ev, auth)
 }
 
+// PublishLike checks the signed NIP-25 reaction against the cached note
+// before using the same relay plan and persistence path as a public note.
+func (s *Server) PublishLike(ctx context.Context, v Viewer, ev nostrx.Event, auth nostrx.AuthSigner) (nostrx.PublishResult, error) {
+	if ev.Kind != nostrx.KindReaction || ev.Content != "+" || ev.PubKey != v.Pubkey {
+		return nostrx.PublishResult{}, errors.New("expected a like from the active account")
+	}
+	if err := nostrx.ValidateIngestEvent(nostrx.IngestFromHTTPAPI, ev); err != nil {
+		return nostrx.PublishResult{}, err
+	}
+	if err := s.validateReactionPublishTarget(ctx, ev); err != nil {
+		return nostrx.PublishResult{}, err
+	}
+	return s.publishSigned(ctx, s.PlanPublishRelays(ctx, v, ev, nil), ev, auth)
+}
+
 func (s *Server) publishSigned(ctx context.Context, relays []string, ev nostrx.Event, auth nostrx.AuthSigner) (nostrx.PublishResult, error) {
 	result, err := s.nostr.PublishWithAuth(ctx, relays, ev, auth)
 	if err != nil {

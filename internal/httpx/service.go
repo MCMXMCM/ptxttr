@@ -424,6 +424,7 @@ func (s *Server) feedData(ctx context.Context, req feedRequest) FeedPageData {
 // feedPageDataOptions tweaks feed assembly for SSR shells and first-paint
 // fragments (skip heavy reply/reaction maps; optional guest cache read skip).
 type feedPageDataOptions struct {
+	trendingList            bool // use Trending's scope and cached ranking, refreshed by trendingItems
 	lightStatsOnly          bool
 	guestCacheReadDisabled  bool // when true, do not read guest feed TTL cache
 	guestCacheWriteDisabled bool // when true, do not write guest feed TTL cache
@@ -496,7 +497,9 @@ func (s *Server) feedPageDataExResolved(ctx context.Context, req feedRequest, in
 		timeframe := feedSortTimeframe(sortMode)
 		cohortKey := ""
 		var cohort []string
-		if resolved.wotEnabled {
+		if opts.trendingList {
+			_, cohort = resolved.trendingScope()
+		} else if resolved.wotEnabled {
 			cohort = resolved.cohortAuthors()
 		} else if !resolved.loggedOut {
 			cohort = resolved.authors
@@ -512,7 +515,7 @@ func (s *Server) feedPageDataExResolved(ctx context.Context, req feedRequest, in
 		if cohortKey != "" {
 			trendingKey += "|" + cohortKey
 		}
-		if req.Cursor == 0 && req.CursorID == "" && s.store.ShouldRefresh(ctx, "feed", trendingKey, feedTTL) {
+		if !opts.trendingList && req.Cursor == 0 && req.CursorID == "" && s.store.ShouldRefresh(ctx, "feed", trendingKey, feedTTL) {
 			s.refreshFeedForTrendingAsync(resolved, window, req.Relays, trendingKey, timeframe)
 		}
 		allowGlobalTrendFallback := resolved.loggedOut && resolved.wotEnabled && isDefaultLoggedOutSeed(req.SeedPubkey)

@@ -192,8 +192,8 @@ func (m *model) drawTreeNote(it item, p palette) {
 		m.drawPoll(it, width, prefix, p)
 		m.notePicture(it, textX, width, prefix, p)
 		m.drawReferences(it, textX, width, prefix, p)
-		if m.signer != nil && it.replyTarget().event.Kind == nostrx.KindTextNote {
-			m.lines = append(m.lines, prefix+p.author.Render("y reply"))
+		if actions := m.noteActions(it); actions != "" {
+			m.lines = append(m.lines, prefix+p.author.Render(ansi.Truncate(actions, width, "")))
 		}
 	}
 	// Connect across the blank line too. It belongs to the preceding node.
@@ -202,9 +202,6 @@ func (m *model) drawTreeNote(it item, p palette) {
 
 func footerHints(it item, more bool) string {
 	left := ""
-	if it.reactions > 0 {
-		left = " ♡ " + strconv.Itoa(it.reactions) + " "
-	}
 	if more {
 		left += " more "
 	}
@@ -214,16 +211,44 @@ func footerHints(it item, more bool) string {
 	return left
 }
 
+func (m *model) noteActions(it item) string {
+	target := it.replyTarget().event
+	if m.signer == nil || !canLike(target) {
+		return ""
+	}
+	action := "[x Like]"
+	switch state, _ := m.reaction(it); state {
+	case liking:
+		action = "[Sending…]"
+	case liked:
+		action = "[Liked]"
+	}
+	if target.Kind == nostrx.KindTextNote {
+		action += " [y reply]"
+	}
+	return action
+}
+
 func (m *model) footer(it item, p palette, border lipgloss.Style, w int, left string, boxed bool) string {
 	right := ""
+	if state, total := m.reaction(it); total > 0 {
+		mark := "♡"
+		if state == liked {
+			mark = "♥"
+		}
+		left = " " + mark + " " + strconv.Itoa(total) + " " + left
+	}
 	if sats := m.current.activity[it.event.ID].sats; sats > 0 {
 		left += fmt.Sprintf(" ⚡ %d sats reported ", sats)
 	}
 	if it.replies > 0 {
 		right = " " + countLabel(it.replies, "reply", "replies") + " "
 	}
-	if m.signer != nil && it.replyTarget().event.Kind == nostrx.KindTextNote {
-		right += " [y reply] "
+	if actions := m.noteActions(it); actions != "" {
+		if ansi.StringWidth(right+actions)+2 > w-3 {
+			right = ""
+		}
+		right += " " + actions + " "
 	}
 	if ansi.StringWidth(left+right) > w-3 {
 		left = ""

@@ -2,7 +2,7 @@
 
 **Read and write on Nostr from your terminal.** `ptxttr` is a keyboard-driven TUI for macOS and Linux. Open a conversation, see who follows the author, and reply with a photo. One standalone Go executable connects directly to relays and keeps a local SQLite cache.
 
-**[Download TUI v0.2.3](#download-and-run)** · [Quick tour](#quick-tour) · [Key guide and settings](docs/tui.md) · [Build from source](#build-from-source)
+**[Download TUI v0.2.4](#download-and-run)** · [Quick tour](#quick-tour) · [Key guide and settings](docs/tui.md) · [Build from source](#build-from-source)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tui-thread-dark.png">
@@ -11,16 +11,16 @@
 
 ## Download and run
 
-Choose a [TUI v0.2.3](https://github.com/MCMXMCM/ptxttr/releases/tag/tui-v0.2.3) archive. Run `uname -m` if you're unsure which processor you have. Both macOS builds are signed with Developer ID and notarized by Apple.
+Choose a [TUI v0.2.4](https://github.com/MCMXMCM/ptxttr/releases/tag/tui-v0.2.4) archive. Run `uname -m` if you're unsure which processor you have. Both macOS builds are signed with Developer ID and notarized by Apple.
 
 | System | Processor | Download |
 | --- | --- | --- |
-| macOS 13+ | Apple silicon (`arm64`) | [ptxttr-darwin-arm64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.3/ptxttr-darwin-arm64.tar.gz) |
-| macOS 13+ | Intel (`x86_64`) | [ptxttr-darwin-amd64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.3/ptxttr-darwin-amd64.tar.gz) |
-| Linux | Intel or AMD (`x86_64`) | [ptxttr-linux-amd64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.3/ptxttr-linux-amd64.tar.gz) |
-| Linux | ARM64 (`aarch64`) | [ptxttr-linux-arm64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.3/ptxttr-linux-arm64.tar.gz) |
+| macOS 13+ | Apple silicon (`arm64`) | [ptxttr-darwin-arm64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.4/ptxttr-darwin-arm64.tar.gz) |
+| macOS 13+ | Intel (`x86_64`) | [ptxttr-darwin-amd64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.4/ptxttr-darwin-amd64.tar.gz) |
+| Linux | Intel or AMD (`x86_64`) | [ptxttr-linux-amd64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.4/ptxttr-linux-amd64.tar.gz) |
+| Linux | ARM64 (`aarch64`) | [ptxttr-linux-arm64.tar.gz](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.4/ptxttr-linux-arm64.tar.gz) |
 
-To verify your download, compare the output of `shasum -a 256` on macOS or `sha256sum` on Linux with [SHA256SUMS](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.3/SHA256SUMS). Pass the archive filename to the command.
+To verify your download, compare the output of `shasum -a 256` on macOS or `sha256sum` on Linux with [SHA256SUMS](https://github.com/MCMXMCM/ptxttr/releases/download/tui-v0.2.4/SHA256SUMS). Pass the archive filename to the command.
 
 Open a terminal in your downloads folder. This example uses Apple silicon. Substitute the filename you downloaded.
 
@@ -53,6 +53,8 @@ The TUI stores your [settings and cache](docs/tui.md#terminal-settings) separate
 
 ### Find a conversation
 
+Keep scrolling in Feed or Trending to load more notes without losing your place. Press `g` to jump back to the top.
+
 Pause on a note to preload its replies. Press `Enter` to read the note immediately while the TUI fills in missing replies from relays. Switch between **Thread** and **Tree** with `Tab`, or press `e` to open a quoted post. On wide screens, `1` through `5` jump to the most active discussions in Feed and Trending.
 
 ![Feed with a selected note, keyboard navigation and the most active thread on this page](docs/screenshots/tui-feed-dark.png)
@@ -63,7 +65,9 @@ In a thread, move between replies to see each author's profile and which people 
 
 ![Light mode profile showing a mutual follow, an Unfollow action and the author's posts](docs/screenshots/tui-profile-light.png)
 
-### Write a reply
+### Like or reply
+
+With signing unlocked, press `x` to send a public Like immediately. On a repost, the Like goes to the original author.
 
 Press `y` on a note or reply. Expand the original with `Ctrl+o` to reread a passage without leaving your draft. Press `c` from the feed to start a new note. Attach images with `Ctrl+u` and publish with `Ctrl+s`. **Posts and uploaded files are public.**
 
@@ -71,7 +75,7 @@ Press `y` on a note or reply. Expand the original with `Ctrl+o` to reread a pass
 
 ### Browse photos
 
-Press `i` for inline photos and avatars, `v` to open the viewer, and `g` for a grid. Images start off. Viewing them contacts the image hosts directly. See [image settings](docs/tui.md#images) for Ghostty, Kitty graphics, tmux and other renderers.
+Press `i` for inline photos and avatars, `v` to open the viewer, and `g` for a grid. Images start off. Viewing them contacts the image hosts directly. See [image settings](docs/tui.md#images) for Rex, Ghostty, Kitty graphics, tmux and other renderers.
 
 The [terminal guide](docs/tui.md) covers shortcuts, search, polls, relay settings, contact lists and key storage. Screenshots use sample accounts and posts.
 

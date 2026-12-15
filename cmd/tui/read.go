@@ -52,6 +52,7 @@ type item struct {
 	event              nostrx.Event
 	avatar             string
 	replies, reactions int
+	myReaction         string
 	depth              int
 	branch             int
 	folded             bool
@@ -92,6 +93,7 @@ type timeline struct {
 	profiles           map[string]nostrx.Profile
 	refs               map[string]nostrx.Event
 	replies, reactions map[string]int
+	viewers            map[string]string
 }
 
 func (t timeline) list(events []nostrx.Event) []item {
@@ -119,24 +121,22 @@ func timestamp(unix int64) string {
 func read(ctx context.Context, app *httpx.Server, v httpx.Viewer, r route) (document, error) {
 	var d document
 	switch r.screen {
-	case feed:
-		data := app.RecentFeed(ctx, v, r.page)
-		d.items = timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}.list(data.Feed)
+	case feed, trending:
+		var data httpx.FeedPageData
+		if r.screen == trending {
+			data = app.TrendingFeed(ctx, v, r.page)
+		} else {
+			data = app.RecentFeed(ctx, v, r.page)
+		}
+		d.items = timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals, data.ReactionViewers}.list(data.Feed)
 		d.pagination(data.Cursor, data.CursorID, data.HasMore)
-		if r.page == (httpx.Page{}) {
+		if r.screen == trending {
+			d.hint = "No trending notes in the last 24 hours."
+		} else if r.page == (httpx.Page{}) {
 			d.hint = "No notes yet. Checking relays for follows and posts… Press R to inspect relays."
 		} else {
 			d.hint = "No older posts in the cache. Press Ctrl+r to check again or h to go back."
 		}
-	case trending:
-		data := app.Trending(ctx, v.Timeline(r.page))
-		t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}
-		for _, n := range data.Trending {
-			it := t.note(n.Event)
-			it.replies = n.ReplyCount
-			d.items = append(d.items, it)
-		}
-		d.hint = "No trending notes in the last 24 hours."
 	case conversation:
 		result := app.Thread(ctx, v, r.key, r.page)
 		if result.Status == httpx.ThreadRenderNotFound {
@@ -184,12 +184,12 @@ func read(ctx context.Context, app *httpx.Server, v httpx.Viewer, r route) (docu
 			title: d.profileName, body: bio, author: r.key, urls: findLinks(website + "\n" + p.About), avatar: avatarURL(p),
 			profile: &p, verified: data.NIP05Status == nostrx.NIP05Verified,
 		}}
-		t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}
+		t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals, data.ReactionViewers}
 		d.items = append(d.items, t.list(data.Feed)...)
 		d.pagination(data.Cursor, data.CursorID, data.HasMore)
 	case notifications:
 		data := app.Notifications(ctx, v, r.page, r.page == (httpx.Page{}))
-		t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}
+		t := timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals, data.ReactionViewers}
 		for _, entry := range data.Entries {
 			if entry.Type == "event" {
 				it := t.note(entry.Event)
@@ -215,18 +215,18 @@ func read(ctx context.Context, app *httpx.Server, v httpx.Viewer, r route) (docu
 				meta: hit.Profile.NIP05, author: hit.PubKey, target: route{screen: profile, key: hit.PubKey}})
 		}
 		if r.screen == search {
-			d.items = timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}.list(data.Feed)
+			d.items = timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals, data.ReactionViewers}.list(data.Feed)
 			d.pagination(data.Cursor, data.CursorID, data.HasMore)
 		}
 		d.hint = "No matches in the local cache."
 	case tag:
 		data := app.Tag(ctx, httpx.TagRequest{Pubkey: v.Pubkey, WoT: v.WoT, Relays: v.Relays, Tag: r.key,
 			Cursor: r.page.Cursor, CursorID: r.page.CursorID, Scope: "all"})
-		d.items = timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}.list(data.Feed)
+		d.items = timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals, data.ReactionViewers}.list(data.Feed)
 		d.pagination(data.Cursor, data.CursorID, data.HasMore)
 	case bookmarks:
 		data := app.Bookmarks(ctx, v)
-		d.items = timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals}.list(data.Items)
+		d.items = timeline{data.Profiles, data.ReferencedEvents, data.ReplyCounts, data.ReactionTotals, data.ReactionViewers}.list(data.Items)
 		d.hint = "No public bookmarks found. Private bookmarks require decryption."
 	case reads:
 		data := app.Reads(ctx, v.Timeline(r.page))

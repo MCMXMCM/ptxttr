@@ -40,6 +40,7 @@ type location struct {
 	index, scroll int
 	ready         bool
 	stale         bool
+	pageStarts    []int // first item of each appended timeline page
 }
 
 type model struct {
@@ -55,6 +56,7 @@ type model struct {
 	keySaved           bool
 	confirmKey         string
 	publish            publisher
+	likes              map[string]likeState
 	draft              *composer
 	receipt            string
 	media              pictures
@@ -70,6 +72,7 @@ type model struct {
 	cancel             context.CancelFunc
 	request            int
 	loading, searching bool
+	appending, advance bool
 	input              textinput.Model
 	current            location
 	back               []location
@@ -169,17 +172,23 @@ func (m *model) stop() {
 		m.cancel = nil
 	}
 	m.loading = false
+	m.appending, m.advance = false, false
 }
 
 func (m *model) reload() tea.Cmd { return m.loadPage(false) }
 
 func (m *model) loadPage(refreshGraph bool) tea.Cmd {
+	r := m.current.route
+	r.refreshGraph = refreshGraph
+	return m.requestPage(r)
+}
+
+func (m *model) requestPage(r route) tea.Cmd {
 	m.stop()
 	m.loading = true
 	ctx, cancel := context.WithTimeout(m.ctx, 25*time.Second)
 	m.cancel = cancel
-	id, load, v, r := m.request, m.load, m.viewer, m.current.route
-	r.refreshGraph = refreshGraph
+	id, load, v := m.request, m.load, m.viewer
 	return func() tea.Msg {
 		defer cancel()
 		d, err := load(ctx, v, r)
@@ -254,6 +263,12 @@ func (m *model) accept(result loaded) {
 	}
 	m.loading = false
 	m.lastRead = time.Now()
+	if m.appending {
+		m.appending = false
+		m.appendPage(result)
+		m.advance = false
+		return
+	}
 	if result.err != nil {
 		if !m.account {
 			m.message = result.err.Error()
@@ -280,7 +295,7 @@ func (m *model) accept(result loaded) {
 		}
 	}
 	cur.document, cur.ready, cur.index = result.doc, true, index
-	cur.stale = false
+	cur.stale, cur.pageStarts = false, nil
 	if cur.screen == profile && cur.key == m.viewer.Pubkey && len(cur.items) > 0 {
 		if p := cur.items[0].profile; p != nil {
 			if name := viewerDisplayName(*p); name != "" {
@@ -411,7 +426,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	before := m.focusedNote()
 	model, cmd := m.update(msg)
-	if wasPaused && cmd == nil && m.current.ready && !m.loading && !m.searching && m.draft == nil && m.media.full == nil && !m.account && m.current.page == (httpx.Page{}) && time.Since(m.lastRead) >= 30*time.Second {
+	if wasPaused && cmd == nil && m.current.ready && !m.loading && !m.searching && m.draft == nil && m.media.full == nil && !m.account && m.current.refreshable() && time.Since(m.lastRead) >= 30*time.Second {
 		switch m.current.screen {
 		case feed, conversation, trending:
 			cmd = m.reload()
@@ -441,6 +456,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch ev := msg.(type) {
+	case likeSent:
+		m.finishLike(ev)
+		return m, nil
 	case followChecked:
 		m.followChecked(ev)
 		return m, nil
@@ -546,7 +564,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if mode == "reduced" {
 			feedRefreshInterval = 2 * time.Minute
 		}
-		if cur.ready && !m.loading && !m.searching && m.draft == nil && m.media.full == nil && !m.account && cur.page == (httpx.Page{}) {
+		if cur.ready && !m.loading && !m.searching && m.draft == nil && m.media.full == nil && !m.account && cur.refreshable() {
 			switch cur.screen {
 			case profile:
 				if cur.connections() && time.Since(m.lastRead) >= max(15*time.Second, feedRefreshInterval/2) {
@@ -706,9 +724,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseWheelMsg:
 		switch ev.Button {
 		case tea.MouseWheelDown:
-			m.step(1)
+			return m, m.key("down")
 		case tea.MouseWheelUp:
-			m.step(-1)
+			return m, m.key("up")
 		}
 	case tea.MouseClickMsg:
 		if ev.Button == tea.MouseLeft && m.sidebar() {
@@ -798,6 +816,8 @@ func (m *model) key(key string) tea.Cmd {
 		return m.showAccount()
 	case "c", "y":
 		return m.compose(key == "y")
+	case "x":
+		return m.like()
 	case "i":
 		m.media.enabled = !m.media.enabled
 		m.reflow()
@@ -814,17 +834,12 @@ func (m *model) key(key string) tea.Cmd {
 		return tea.Quit
 	case "esc", "backspace", "left", "h", "[":
 		return m.previous()
-	case "down", "j":
-		m.step(1)
+	case "down", "j", "G", "end", "pgdown", "ctrl+d", "space", " ":
+		return m.moveDown(key)
 	case "up", "k":
 		m.step(-1)
 	case "g", "home":
 		m.selectIndex(0)
-	case "G", "end":
-		m.selectIndex(len(cur.items) - 1)
-		cur.scroll = m.maxScroll()
-	case "pgdown", "ctrl+d", "space", " ":
-		m.scrollBy(m.rows() - 1)
 	case "pgup", "ctrl+u":
 		m.scrollBy(1 - m.rows())
 	case "]":
@@ -949,12 +964,12 @@ var keyHelp = []item{
 	{title: "Threads", body: "Tab  Thread / tree     Enter  Focus note     h  Back\nz  Fold or expand branch     u  Earlier messages     O  Other replies to OP"},
 	{title: "Thread author", body: "m  People you follow who follow this author\n4  Following     5  Known followers     a  Profile\nF  Follow or unfollow     Enter  Confirm     Esc  Cancel"},
 	{title: "Account", body: "s  Unlock or manage signing · l locks in the account screen\nCtrl+k  Save or restore signing · s then Ctrl+x forget saved key"},
-	{title: "Write", body: "c  New note     y  Reply to the selected note or reply\nCtrl+u  Attach     Ctrl+x  Remove last     Ctrl+s  Publish"},
+	{title: "Write", body: "c  New note     y  Reply     x  Like a note or reply publicly\nCtrl+u  Attach     Ctrl+x  Remove last     Ctrl+s  Publish"},
 	{title: "Reply preview", body: "Ctrl+o  Expand or collapse the original note\nPgUp/PgDn  Scroll the expanded note while typing"},
 	{title: "Images", body: "i  Toggle inline images     v  Full screen     ←/→  Browse images     g  Grid\nEnter  View an image from the link list in image mode"},
 	{title: "Profiles", body: "1 Posts   2 Replies   3 Media   4 Following   5 Followers (known)   6 Relays\nF Follow or unfollow the profile owner\n/ Filter accounts    [ ] Pages    Enter Open profile    h Back"},
 	{title: "Browse", body: "f  Feed     t  Trending     p  My profile\nn  Notifications     r  Reads     b  Bookmarks     R  Relays"},
-	{title: "Navigate", body: "j/k  Move     g/G  First/last     PgUp/PgDn  Scroll\nEnter or l  Open     h or Esc  Back     ]  Older page"},
+	{title: "Navigate", body: "j/k  Move     g/G  First/last     PgUp/PgDn  Scroll\nFeed and Trending load more as you scroll.\nEnter or l  Open     h or Esc  Back     ]  Older page"},
 	{title: "Wide screens", body: "\\  Toggle sidebars     1–5  Open an active thread on Feed or Trending"},
 	{title: "Explore", body: "a  Author     Tab  Cycle profile sections\ne  Open quoted, reposted or linked notes\no  Choose a link or media file, then Enter to open it"},
 	{title: "Search local data", body: "/  Search notes     /#tag  Hashtag     /@name  People\nPaste an npub, nprofile, note or nevent in the search box to open it."},

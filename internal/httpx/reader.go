@@ -54,7 +54,41 @@ func (s *Server) Feed(ctx context.Context, req FeedRequest) FeedPageData {
 func (s *Server) RecentFeed(ctx context.Context, v Viewer, page Page) FeedPageData {
 	req := v.Timeline(page)
 	req.Limit = 30
-	return s.feedPageDataEx(ctx, req, false, feedPageDataOptions{})
+	resolved := s.resolveRequestAuthors(ctx, req.Pubkey, req.SeedPubkey, req.Relays, req.WoT)
+	data := s.feedPageDataExResolved(ctx, req, false, feedPageDataOptions{}, resolved)
+	if page == (Page{}) || len(data.Feed) != 0 || resolved.loggedOut {
+		return data
+	}
+	// At the edge of the cache the read above starts an asynchronous relay
+	// backfill. Wait for that page only, never on the initial screen.
+	key := feedRefreshKey(feedCacheKeyForResolved(resolved), page.Cursor, page.CursorID)
+	s.refreshMu.Lock()
+	done := s.inFlight["feed:"+key]
+	s.refreshMu.Unlock()
+	if done != nil {
+		select {
+		case <-ctx.Done():
+			return data
+		case <-done:
+		}
+	}
+	// The backfill may also have completed before we checked inFlight.
+	// Avoid starting another relay fetch for an exhausted timeline.
+	if !resolved.wotEnabled {
+		rows, _ := s.store.RecentSummariesByAuthorsCursor(ctx, resolved.authors, noteTimelineKinds, page.Cursor, page.CursorID, 1)
+		if len(rows) == 0 {
+			return data
+		}
+	}
+	return s.feedPageDataExResolved(ctx, req, false, feedPageDataOptions{}, resolved)
+}
+
+// TrendingFeed uses the ranked feed's cursor instead of the small web sidebar
+// list. Keep the same global or web-of-trust scope as Trending.
+func (s *Server) TrendingFeed(ctx context.Context, v Viewer, page Page) FeedPageData {
+	req := v.Timeline(page)
+	req.Limit, req.SortMode = 30, feedSortTrend24h
+	return s.feedPageDataEx(ctx, req, false, feedPageDataOptions{trendingList: true})
 }
 
 // CachedProfile reads public metadata without starting a relay or NIP-05

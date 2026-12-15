@@ -22,7 +22,7 @@ import (
 	"ptxt-nstr/internal/nostrx"
 )
 
-const version = "0.2.3"
+const version = "0.2.4"
 
 type preferences struct {
 	NPub          string
@@ -211,6 +211,9 @@ func run() error {
 			return nostrx.PublishResult{}, err
 		}
 		defer core.App.BeginForeground()()
+		if ev.Kind == nostrx.KindReaction {
+			return core.App.PublishLike(ctx, v, ev, auth)
+		}
 		return core.App.PublishNote(ctx, v, ev, auth)
 	}
 	_, err = tea.NewProgram(m, tea.WithImageProtocol(protocol)).Run()

@@ -50,6 +50,25 @@ func batchTestRelay(t *testing.T, events []fnostr.Event) (string, <-chan []strin
 	return "ws" + strings.TrimPrefix(relay.URL, "http"), requested
 }
 
+func TestRecentFeedWaitsForOlderRelayPage(t *testing.T) {
+	s, st := newTestServer(t, testServerOptions{requestTimeout: 3 * time.Second, relayTimeout: 2 * time.Second})
+	ctx := t.Context()
+	older := fnostr.Event{Kind: nostrx.KindTextNote, CreatedAt: fnostr.Now() - 60, Content: "older"}
+	if err := older.Sign(fnostr.Generate()); err != nil {
+		t.Fatal(err)
+	}
+	relay, _ := batchTestRelay(t, []fnostr.Event{older})
+	viewer := strings.Repeat("a", 64)
+	saveTestFollowList(t, st, viewer, []string{older.PubKey.Hex()}, time.Now().Unix()-120)
+	st.MarkRefreshed(ctx, "author", viewer)
+	v := Viewer{Pubkey: viewer, Relays: []string{relay}}
+	page := Page{Cursor: time.Now().Unix(), CursorID: strings.Repeat("f", 64)}
+	data := s.RecentFeed(ctx, v, page)
+	if len(data.Feed) != 1 || data.Feed[0].ID != older.ID.Hex() {
+		t.Fatalf("expected an uncached note from the relay, got %v", data.Feed)
+	}
+}
+
 func TestBatchRefreshUsesAuthorHintOnlyForMissingProfile(t *testing.T) {
 	s, st := newTestServer(t, testServerOptions{relayTimeout: 3 * time.Second})
 	ctx := t.Context()

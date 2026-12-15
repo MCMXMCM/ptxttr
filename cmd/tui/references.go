@@ -77,7 +77,7 @@ func (t timeline) note(e nostrx.Event) item {
 func (t timeline) baseNote(e nostrx.Event) item {
 	target := route{screen: conversation, key: e.ID}
 	it := item{event: e, note: true, author: e.PubKey, target: target,
-		title: httpx.ASCIIAuthor(65, t.profiles, e.PubKey), meta: timestamp(e.CreatedAt), replies: t.replies[e.ID], reactions: t.reactions[e.ID]}
+		title: httpx.ASCIIAuthor(65, t.profiles, e.PubKey), meta: timestamp(e.CreatedAt), replies: t.replies[e.ID], reactions: t.reactions[e.ID], myReaction: t.viewers[e.ID]}
 	// Keep the profile with the note so even the first frame of a discussion
 	// can show the author before the rest of the thread arrives.
 	if prof, ok := t.profiles[e.PubKey]; ok {

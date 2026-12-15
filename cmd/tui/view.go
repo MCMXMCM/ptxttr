@@ -112,8 +112,14 @@ func (m *model) reflow() {
 	m.lines = nil
 	m.media.slots = nil
 	m.refHits = nil
+	m.layoutItems(0)
+	m.ensureVisible()
+}
+
+func (m *model) layoutItems(start int) {
 	p := colors(m.prefs.Theme)
-	for i, it := range m.current.items {
+	for i := start; i < len(m.current.items); i++ {
+		it := m.current.items[i]
 		m.starts = append(m.starts, len(m.lines))
 		switch {
 		case it.profile != nil:
@@ -131,7 +137,6 @@ func (m *model) reflow() {
 	if len(m.lines) > 0 {
 		m.lines = m.lines[:len(m.lines)-1]
 	}
-	m.ensureVisible()
 }
 
 func (m *model) itemLines(it item) []string {
@@ -315,8 +320,17 @@ func (m *model) page(p palette) []string {
 	status := ""
 	if len(cur.items) > 0 {
 		status = fmt.Sprintf("%d/%d", cur.index+1, len(cur.items))
-		if cur.next != (httpx.Page{}) {
+		if m.appending {
+			status += "   Loading more…"
+		} else if cur.next != (httpx.Page{}) {
 			status += "   ] older"
+		} else if cur.index == len(cur.items)-1 {
+			switch cur.screen {
+			case feed:
+				status += "   No older notes found"
+			case trending:
+				status += "   End of Trending · 24h"
+			}
 		}
 		if cur.screen == conversation {
 			status += "   " + m.threadHints()
@@ -336,7 +350,7 @@ func (m *model) page(p palette) []string {
 	}
 	if m.loading && !cur.ready && len(cur.items) != 0 {
 		status = "Loading replies…"
-	} else if m.loading && cur.ready && !cur.refreshing {
+	} else if m.loading && !m.appending && cur.ready && !cur.refreshing {
 		status += "   refreshing…"
 	}
 	if m.receipt != "" {

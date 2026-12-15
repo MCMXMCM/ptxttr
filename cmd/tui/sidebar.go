@@ -278,10 +278,20 @@ func (m *model) threadRailLink() railEntry {
 	return railEntry{m.height - 2, "t", "Trending"}
 }
 
-// Rank only the current page. This sidebar never requests a second feed.
+// Keep ranking work bounded even after scrolling through many pages.
 func (m *model) activeThreads() []int {
+	cur := &m.current
+	first, end := 0, len(cur.items)
+	page := sort.SearchInts(cur.pageStarts, cur.index+1)
+	if page > 0 {
+		first = cur.pageStarts[page-1]
+	}
+	if page < len(cur.pageStarts) {
+		end = cur.pageStarts[page]
+	}
 	var indexes []int
-	for i, it := range m.current.items {
+	for i := first; i < end; i++ {
+		it := cur.items[i]
 		if it.replies > 0 && it.target.screen == conversation {
 			indexes = append(indexes, i)
 		}

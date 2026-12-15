@@ -190,35 +190,44 @@ func TestProfileGraphRelayRefresh(t *testing.T) {
 			return
 		}
 		defer ws.CloseNow()
-		var frame []json.RawMessage
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		if wsjson.Read(ctx, ws, &frame) != nil || len(frame) != 3 {
-			return
-		}
-		var sub string
-		var filter map[string]json.RawMessage
-		if json.Unmarshal(frame[1], &sub) != nil || json.Unmarshal(frame[2], &filter) != nil {
-			return
-		}
-		if string(filter["kinds"]) == "[0]" && strings.Contains(string(filter["authors"]), owner.Public().Hex()) {
-			wsjson.Write(ctx, ws, []any{"EVENT", sub, identity})
-		}
-		if string(filter["kinds"]) == "[3]" {
-			var event nostr.Event
-			switch {
-			case strings.Contains(string(filter["authors"]), owner.Public().Hex()):
-				event = outgoing
-			case strings.Contains(string(filter["#p"]), owner.Public().Hex()):
-				event = incoming
-			default:
-				t.Error("wrong graph filter")
+		// The client multiplexes the two graph subscriptions on one socket.
+		// A second REQ may arrive before the first subscription's CLOSE.
+		for {
+			var frame []json.RawMessage
+			if wsjson.Read(ctx, ws, &frame) != nil {
 				return
 			}
-			wsjson.Write(ctx, ws, []any{"EVENT", sub, event})
+			if len(frame) == 2 && string(frame[0]) == `"CLOSE"` {
+				continue
+			}
+			if len(frame) != 3 || string(frame[0]) != `"REQ"` {
+				return
+			}
+			var sub string
+			var filter map[string]json.RawMessage
+			if json.Unmarshal(frame[1], &sub) != nil || json.Unmarshal(frame[2], &filter) != nil {
+				return
+			}
+			if string(filter["kinds"]) == "[0]" && strings.Contains(string(filter["authors"]), owner.Public().Hex()) {
+				wsjson.Write(ctx, ws, []any{"EVENT", sub, identity})
+			}
+			if string(filter["kinds"]) == "[3]" {
+				var event nostr.Event
+				switch {
+				case strings.Contains(string(filter["authors"]), owner.Public().Hex()):
+					event = outgoing
+				case strings.Contains(string(filter["#p"]), owner.Public().Hex()):
+					event = incoming
+				default:
+					t.Error("wrong graph filter")
+					return
+				}
+				wsjson.Write(ctx, ws, []any{"EVENT", sub, event})
+			}
+			wsjson.Write(ctx, ws, []any{"EOSE", sub})
 		}
-		wsjson.Write(ctx, ws, []any{"EOSE", sub})
-		ws.Read(ctx)
 	}))
 	defer server.Close()
 	v := httpx.Viewer{Pubkey: testKey, Relays: []string{"ws" + strings.TrimPrefix(server.URL, "http")}}

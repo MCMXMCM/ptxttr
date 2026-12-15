@@ -4,7 +4,9 @@
 
 ## Reading your feed
 
-The first feed may take a few seconds while relays return your follows and their posts. The TUI checks for changes while you browse the first page of a feed or discussion. Press `Ctrl+r` to reload the current view. Only public bookmarks are shown.
+The first feed may take a few seconds while relays return your follows and their posts. Keep moving down with `j`, the arrow keys, Page Down, or the mouse wheel to load more notes in place. Feed checks relays when you reach the end of the local cache. Trending follows the ranked list for the last 24 hours. Press `G` to reach the last loaded note or `g` to return to the top.
+
+The TUI checks for changes while you browse the first page of a feed or discussion. Once you load older notes, automatic refreshes wait until you return to the top. Press `Ctrl+r` to reload the current view. Only public bookmarks are shown.
 
 Pause on a feed item to preload its discussion. Enter immediately expands the selected note, then shows cached replies and fills in missing context as relays respond. Opening a note ID that is absent from the cache still requires a relay lookup.
 
@@ -26,12 +28,15 @@ At 108 columns and 19 rows, the left navigation stays in place across all screen
 | `/` | Search cached notes, `#tag` or `@name`. An npub, nprofile, note or nevent opens directly. |
 | `R`, `o` | Inspect relays, or choose a web link or media URL |
 | `s`, `c`, `y` | Manage signing, compose a public note or reply |
+| `x` | Send a public Like on the selected note or reply |
 | `i`, `v` | Toggle inline images or expand the selected item's images |
 | `?`, `q` | Show keys, quit |
 
 ## Sign in and write
 
 Enter an `npub` to read or an `nsec` to sign public notes and replies. The sign-in prompt masks both. If you already started with an `npub`, press `s` and enter the matching `nsec` to enable writing. Use only the masked sign-in prompt for a private key. Keep it out of shell commands, environment variables and configuration files.
+
+With signing unlocked, press **`x`** to send a public [NIP-25 Like](https://github.com/nostr-protocol/nips/blob/master/25.md) immediately. On a repost, the Like goes to the original note. **Liked** means at least one relay accepted the reaction or your vote was already cached. Pressing `x` again leaves the Like in place.
 
 The upper-right corner shows your display name above a shortened npub, even when you're visiting another profile. If the name isn't cached, the TUI requests your public kind-0 metadata in the background and retries while you browse. Press `p`, then Enter on the profile header to see both your full npub and hex public key.
 
