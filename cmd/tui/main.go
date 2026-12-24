@@ -22,7 +22,7 @@ import (
 	"ptxt-nstr/internal/nostrx"
 )
 
-const version = "0.2.4"
+const version = "0.2.5"
 
 type preferences struct {
 	NPub          string
