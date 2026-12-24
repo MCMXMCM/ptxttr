@@ -10,13 +10,27 @@ out=dist/tui
 mkdir -p "$out"
 stage=$(mktemp -d "$out/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-export CGO_ENABLED=0 COPYFILE_DISABLE=1
+export COPYFILE_DISABLE=1
 
+# macOS targets link the C libsecp256k1 bundled with fiatjaf.com/nostr, which
+# checks event signatures several times faster than the pure-Go fallback. That
+# needs cgo and Apple's toolchain, so it applies only when building on macOS:
+# Linux targets, and macOS targets built elsewhere or with TUI_PURE_GO=1, stay
+# pure Go. The version flag keeps the minimum macOS release at the one pure-Go
+# builds get from the Go toolchain; without it clang stamps the build machine's.
+macos_min=13.0
+tags_for() {
+  if [[ $1 == darwin && $(uname -s) == Darwin && -z ${TUI_PURE_GO:-} ]]; then
+    echo libsecp256k1
+  fi
+}
+
+# notices TAGS prints the licenses of everything linked into a build with TAGS.
 notices() (
   shopt -s nocaseglob nullglob
   printf 'Go runtime and standard library\n\n'
   cat "$(go env GOROOT)/LICENSE"
-  go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/tui |
+  go list -deps -tags "$1" -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/tui |
     LC_ALL=C sort -u | while read -r name version dir; do
       [[ -n "$dir" ]] || continue
       printf '\n---- %s %s ----\n' "$name" "$version"
@@ -26,6 +40,11 @@ notices() (
         printf '\n'
       done
     done
+  if [[ $1 == libsecp256k1 ]]; then
+    # The module ships the C sources without their license file.
+    printf '\n---- libsecp256k1 (bundled with fiatjaf.com/nostr) ----\n'
+    cat scripts/notices/libsecp256k1-COPYING
+  fi
 )
 
 sign_macos() (
@@ -48,14 +67,23 @@ sign_macos() (
 
 for os in darwin linux; do
   for arch in arm64 amd64; do
-    echo "Building $os/$arch"
+    tags=$(tags_for "$os")
+    echo "Building $os/$arch${tags:+ with $tags}"
     dir="$stage/$os-$arch/ptxttr-tui"
     mkdir -p "$dir/docs/screenshots"
     cp LICENSE README.md "$dir/"
     cp docs/tui.md docs/desktop.md "$dir/docs/"
     cp docs/screenshots/tui-*.png "$dir/docs/screenshots/"
-    GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "$dir/ptxttr" ./cmd/tui
-    GOOS="$os" GOARCH="$arch" notices > "$dir/THIRD_PARTY_NOTICES.txt"
+    (
+      export GOOS="$os" GOARCH="$arch" CGO_ENABLED=0
+      if [[ -n $tags ]]; then
+        export CGO_ENABLED=1
+        export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=$macos_min"
+        export CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=$macos_min"
+      fi
+      go build -trimpath -tags "$tags" -ldflags="-s -w" -o "$dir/ptxttr" ./cmd/tui
+      notices "$tags" > "$dir/THIRD_PARTY_NOTICES.txt"
+    )
   done
 done
 

@@ -98,6 +98,8 @@ go run ./cmd/tui
 
 The TUI runs the Go engine in process. Building and running it requires no JavaScript, browser, Electron or local HTTP server.
 
+On macOS the `make` targets link the C libsecp256k1 library for faster signature checks, which needs the Xcode Command Line Tools. Add `TUI_PURE_GO=1` to build without a C compiler, as `go run ./cmd/tui` and the Linux builds do.
+
 ## Legacy desktop app
 
 We recommend the TUI for new users. The [Electron app for macOS](https://github.com/MCMXMCM/ptxttr/releases/tag/v0.7.1) remains available if you prefer a graphical interface. It keeps a separate cache. See the [desktop and web development guide](docs/desktop.md) for setup and testing.

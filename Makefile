@@ -6,14 +6,30 @@ build-web:
 run: build-web
 	go run ./cmd/server
 
+# On macOS the terminal client links the C libsecp256k1 bundled with
+# fiatjaf.com/nostr, which checks event signatures several times faster than the
+# pure-Go fallback. That needs cgo and a C compiler (Xcode Command Line Tools),
+# so other platforms build pure Go. TUI_PURE_GO=1 forces the fallback.
+TUI_GO_ENV := CGO_ENABLED=0
+TUI_GO_TAGS :=
+ifeq ($(shell uname -s),Darwin)
+ifndef TUI_PURE_GO
+TUI_GO_ENV := CGO_ENABLED=1
+TUI_GO_TAGS := -tags libsecp256k1
+endif
+endif
+
 tui:
-	go run ./cmd/tui
+	$(TUI_GO_ENV) go run $(TUI_GO_TAGS) ./cmd/tui
 
 tui-build:
-	CGO_ENABLED=0 go build -trimpath -o dist/ptxttr ./cmd/tui
+	$(TUI_GO_ENV) go build -trimpath $(TUI_GO_TAGS) -o dist/ptxttr ./cmd/tui
 
 test-tui:
 	go test ./cmd/tui ./internal/apprun
+ifneq ($(TUI_GO_TAGS),)
+	$(TUI_GO_ENV) go test $(TUI_GO_TAGS) ./internal/nostrx
+endif
 
 tui-release: test-tui
 	bash scripts/build-tui.sh
