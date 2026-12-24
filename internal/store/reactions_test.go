@@ -196,3 +196,36 @@ func TestReactionRollupsForNoteAuthor_ExcludesSelfReactions(t *testing.T) {
 		t.Fatalf("rollup = %+v, want one non-self reactor", rows[0])
 	}
 }
+
+// Reactions that arrive ahead of their target in the same relay batch are
+// backfilled while the batch's prepared statements are in use: the backfill
+// query is still open when each reaction's lookup and upsert run.
+func TestReactionStatsByNoteIDs_BackfillsReactionsSavedInSameBatch(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t, ctx)
+
+	note := signTestNostrEvent(t, fnostr.Generate(), 1000, nostrx.KindTextNote, "hello batch", nil)
+	batch := make([]nostrx.Event, 0, 4)
+	for i, content := range []string{"+", "+", "-"} {
+		batch = append(batch, signTestNostrEvent(t, fnostr.Generate(), fnostr.Timestamp(2000+i), nostrx.KindReaction, content, [][]string{
+			{"e", note.ID},
+			{"p", note.PubKey},
+		}))
+	}
+	batch = append(batch, note)
+
+	saved, err := st.SaveEvents(ctx, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved != len(batch) {
+		t.Fatalf("saved = %d, want %d", saved, len(batch))
+	}
+	stats, _, err := st.ReactionStatsByNoteIDs(ctx, []string{note.ID}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stats[note.ID]; got.Up != 2 || got.Down != 1 || got.Total != 3 {
+		t.Fatalf("stats = %+v, want 2 up, 1 down", got)
+	}
+}

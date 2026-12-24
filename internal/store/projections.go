@@ -95,12 +95,15 @@ type FollowPageResult struct {
 	CachedTotal   int
 }
 
-func (s *Store) projectEventTx(ctx context.Context, tx *sql.Tx, event nostrx.Event, now int64) error {
+// projectEventTx maintains the denormalized tables for one saved event. stmts
+// may be nil; SaveEvents passes its per-transaction statement cache so the
+// per-event statements are prepared once per batch.
+func (s *Store) projectEventTx(ctx context.Context, tx *sql.Tx, stmts *saveEventsStmts, event nostrx.Event, now int64) error {
 	switch event.Kind {
 	case nostrx.KindProfileMetadata:
 		return upsertProfileProjectionTx(ctx, tx, event, now)
 	case nostrx.KindTextNote, nostrx.KindComment:
-		return upsertNoteProjectionTx(ctx, tx, event, now)
+		return upsertNoteProjectionTx(ctx, tx, stmts, event, now)
 	case nostrx.KindFollowList:
 		return replaceFollowEdgesTx(ctx, tx, event)
 	case nostrx.KindMuteList:
@@ -108,7 +111,7 @@ func (s *Store) projectEventTx(ctx context.Context, tx *sql.Tx, event nostrx.Eve
 	case nostrx.KindRelayListMetadata:
 		return upsertRelayHintsProjectionTx(ctx, tx, event, now)
 	case nostrx.KindReaction:
-		return upsertNoteReactionLatestTx(ctx, tx, event)
+		return upsertNoteReactionLatestTx(ctx, tx, stmts, event)
 	default:
 		return nil
 	}
@@ -241,7 +244,7 @@ func (s *Store) RebuildProjections(ctx context.Context) error {
 			}
 			continue
 		}
-		if err := s.projectEventTx(ctx, tx, *event, now); err != nil {
+		if err := s.projectEventTx(ctx, tx, nil, *event, now); err != nil {
 			return err
 		}
 	}
@@ -1597,7 +1600,7 @@ func upsertProfileProjectionTx(ctx context.Context, tx *sql.Tx, event nostrx.Eve
 	return err
 }
 
-func upsertNoteProjectionTx(ctx context.Context, tx *sql.Tx, event nostrx.Event, now int64) error {
+func upsertNoteProjectionTx(ctx context.Context, tx *sql.Tx, stmts *saveEventsStmts, event nostrx.Event, now int64) error {
 	rootID, parentID := noteRootParent(event)
 	if parentID == "" {
 		resolvedParentID, err := resolveAddressParentTx(ctx, tx, event)
@@ -1613,7 +1616,7 @@ func upsertNoteProjectionTx(ctx context.Context, tx *sql.Tx, event nostrx.Event,
 	}
 	if parentID != "" && parentID != event.ID {
 		var parentRootID string
-		err := tx.QueryRowContext(ctx, `SELECT root_id FROM note_links WHERE note_id = ?`, parentID).Scan(&parentRootID)
+		err := stmts.queryRow(ctx, tx, `SELECT root_id FROM note_links WHERE note_id = ?`, parentID).Scan(&parentRootID)
 		if err == nil && parentRootID != "" {
 			rootID = parentRootID
 		} else if err != nil && err != sql.ErrNoRows {
@@ -1626,7 +1629,7 @@ func upsertNoteProjectionTx(ctx context.Context, tx *sql.Tx, event nostrx.Event,
 	if parentID == "" {
 		parentID = rootID
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO note_links(note_id, author_pubkey, root_id, parent_id, created_at, last_seen_at)
+	if _, err := stmts.exec(ctx, tx, `INSERT INTO note_links(note_id, author_pubkey, root_id, parent_id, created_at, last_seen_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(note_id) DO UPDATE SET
 			author_pubkey = excluded.author_pubkey,
@@ -1637,30 +1640,30 @@ func upsertNoteProjectionTx(ctx context.Context, tx *sql.Tx, event nostrx.Event,
 		event.ID, event.PubKey, rootID, parentID, event.CreatedAt, now); err != nil {
 		return err
 	}
-	if err := upsertNoteReplyStatsTx(ctx, tx, event.ID, 0, event.CreatedAt); err != nil {
+	if err := upsertNoteReplyStatsTx(ctx, tx, stmts, event.ID, 0, event.CreatedAt); err != nil {
 		return err
 	}
 	if parentID != "" && parentID != event.ID {
-		if err := upsertNoteReplyStatsTx(ctx, tx, parentID, 1, event.CreatedAt); err != nil {
+		if err := upsertNoteReplyStatsTx(ctx, tx, stmts, parentID, 1, event.CreatedAt); err != nil {
 			return err
 		}
 	}
 	if rootID != "" && rootID != event.ID && rootID != parentID {
-		if err := upsertNoteReplyStatsTx(ctx, tx, rootID, 0, event.CreatedAt); err != nil {
+		if err := upsertNoteReplyStatsTx(ctx, tx, stmts, rootID, 0, event.CreatedAt); err != nil {
 			return err
 		}
 	}
-	if err := backfillNoteReactionLatestForTargetTx(ctx, tx, event.ID); err != nil {
+	if err := backfillNoteReactionLatestForTargetTx(ctx, tx, stmts, event.ID); err != nil {
 		return err
 	}
 	return nil
 }
 
-func upsertNoteReplyStatsTx(ctx context.Context, tx *sql.Tx, noteID string, directReplyDelta int, lastReplyEventAt int64) error {
+func upsertNoteReplyStatsTx(ctx context.Context, tx *sql.Tx, stmts *saveEventsStmts, noteID string, directReplyDelta int, lastReplyEventAt int64) error {
 	if noteID == "" {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO note_stats(note_id, direct_reply_count, last_reply_event_at)
+	_, err := stmts.exec(ctx, tx, `INSERT INTO note_stats(note_id, direct_reply_count, last_reply_event_at)
 		VALUES (?, ?, ?)
 		ON CONFLICT(note_id) DO UPDATE SET
 			direct_reply_count = note_stats.direct_reply_count + excluded.direct_reply_count,

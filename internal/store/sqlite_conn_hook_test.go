@@ -150,6 +150,25 @@ func TestRegisterConnectionHookIsIdempotent(t *testing.T) {
 	wg.Wait()
 }
 
+func TestPerConnectionPragmasWALAutoCheckpoint(t *testing.T) {
+	has := func(want string) bool {
+		for _, p := range perConnectionPragmas() {
+			if p == want {
+				return true
+			}
+		}
+		return false
+	}
+	t.Setenv("PTXT_SQLITE_WAL_AUTOCHECKPOINT_PAGES", "")
+	if !has(`PRAGMA wal_autocheckpoint=4000`) {
+		t.Fatalf("default pragmas = %v, want wal_autocheckpoint=4000", perConnectionPragmas())
+	}
+	t.Setenv("PTXT_SQLITE_WAL_AUTOCHECKPOINT_PAGES", "800")
+	if !has(`PRAGMA wal_autocheckpoint=800`) {
+		t.Fatalf("overridden pragmas = %v, want wal_autocheckpoint=800", perConnectionPragmas())
+	}
+}
+
 func TestPerConnectionPragmasHonorZeroMmapAndFileTempStore(t *testing.T) {
 	t.Setenv("PTXT_SQLITE_CACHE_KIB", "4096")
 	t.Setenv("PTXT_SQLITE_MMAP_BYTES", "0")

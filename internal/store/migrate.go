@@ -51,11 +51,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_events_inserted_at ON events(inserted_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_last_accessed_at ON events(last_accessed_at ASC)`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content)`,
-		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS trg_events_fts_insert AFTER INSERT ON events
-		WHEN NEW.kind IN (%d, %d)
-		BEGIN
-			INSERT INTO events_fts(rowid, content) VALUES (NEW.rowid, NEW.content);
-		END`, nostrx.KindTextNote, nostrx.KindRepost),
+		// New notes are indexed by SaveEvents (indexSavedNotesTx), once per
+		// transaction. Databases created before that carry an insert trigger
+		// that indexed row by row; drop it so each note is indexed once.
+		`DROP TRIGGER IF EXISTS trg_events_fts_insert`,
 		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS trg_events_fts_delete AFTER DELETE ON events
 		WHEN OLD.kind IN (%d, %d)
 		BEGIN
@@ -342,8 +341,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_share_artifacts_created ON share_artifacts(created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_share_artifacts_last_accessed ON share_artifacts(last_accessed_at DESC)`,
 		// One-shot FTS backfill: only scan events on the very first migrate
-		// after FTS was added. After that, triggers keep events_fts in sync,
-		// so re-running the SELECT on every startup is wasted I/O.
+		// after FTS was added. After that, SaveEvents and the delete/update
+		// triggers keep events_fts in sync, so re-running the SELECT on every
+		// startup is wasted I/O.
 		fmt.Sprintf(`INSERT OR IGNORE INTO events_fts(rowid, content)
 		SELECT rowid, content FROM events
 		WHERE kind IN (%d, %d)

@@ -62,7 +62,7 @@ func (s *Store) RebuildNoteReactionAggregates(ctx context.Context) error {
 		if err != nil || ev == nil {
 			continue
 		}
-		if err := upsertNoteReactionLatestTx(ctx, tx, *ev); err != nil {
+		if err := upsertNoteReactionLatestTx(ctx, tx, nil, *ev); err != nil {
 			return err
 		}
 	}
@@ -72,7 +72,7 @@ func (s *Store) RebuildNoteReactionAggregates(ctx context.Context) error {
 	return tx.Commit()
 }
 
-func upsertNoteReactionLatestTx(ctx context.Context, tx *sql.Tx, event nostrx.Event) error {
+func upsertNoteReactionLatestTx(ctx context.Context, tx *sql.Tx, stmts *saveEventsStmts, event nostrx.Event) error {
 	if event.Kind != nostrx.KindReaction {
 		return nil
 	}
@@ -85,14 +85,14 @@ func upsertNoteReactionLatestTx(ctx context.Context, tx *sql.Tx, event nostrx.Ev
 		return nil
 	}
 	var targetKind int
-	err := tx.QueryRowContext(ctx, `SELECT kind FROM events WHERE id = ?`, noteID).Scan(&targetKind)
+	err := stmts.queryRow(ctx, tx, `SELECT kind FROM events WHERE id = ?`, noteID).Scan(&targetKind)
 	if err != nil {
 		return nil
 	}
 	if targetKind != nostrx.KindTextNote && targetKind != nostrx.KindComment {
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO note_reaction_latest(note_id, reactor_pubkey, polarity, reaction_created_at, reaction_event_id)
+	_, err = stmts.exec(ctx, tx, `INSERT INTO note_reaction_latest(note_id, reactor_pubkey, polarity, reaction_created_at, reaction_event_id)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(note_id, reactor_pubkey) DO UPDATE SET
 			polarity = excluded.polarity,
@@ -104,12 +104,12 @@ func upsertNoteReactionLatestTx(ctx context.Context, tx *sql.Tx, event nostrx.Ev
 	return err
 }
 
-func backfillNoteReactionLatestForTargetTx(ctx context.Context, tx *sql.Tx, noteID string) error {
+func backfillNoteReactionLatestForTargetTx(ctx context.Context, tx *sql.Tx, stmts *saveEventsStmts, noteID string) error {
 	noteID = nostrx.CanonicalHex64(strings.TrimSpace(noteID))
 	if noteID == "" {
 		return nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT e.raw_json
+	rows, err := stmts.query(ctx, tx, `SELECT e.raw_json
 		FROM events e
 		WHERE e.kind = ?
 			AND e.id IN (
@@ -132,7 +132,7 @@ func backfillNoteReactionLatestForTargetTx(ctx context.Context, tx *sql.Tx, note
 		if err != nil || event == nil {
 			continue
 		}
-		if err := upsertNoteReactionLatestTx(ctx, tx, *event); err != nil {
+		if err := upsertNoteReactionLatestTx(ctx, tx, stmts, *event); err != nil {
 			return err
 		}
 	}

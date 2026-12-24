@@ -662,6 +662,10 @@ type saveEventsStmts struct {
 	insertEvent      *sql.Stmt
 	insertTag        *sql.Stmt
 	upsertRelayEvent *sql.Stmt
+	// cached holds the projection statements that run for every saved event,
+	// keyed by SQL text, so a batch parses and plans each of them once
+	// instead of once per event.
+	cached map[string]*sql.Stmt
 }
 
 func (st *saveEventsStmts) close() {
@@ -674,6 +678,53 @@ func (st *saveEventsStmts) close() {
 	if st.upsertRelayEvent != nil {
 		_ = st.upsertRelayEvent.Close()
 	}
+	for _, stmt := range st.cached {
+		_ = stmt.Close()
+	}
+}
+
+// prepared returns query prepared on tx, reusing the statement for the rest
+// of the transaction. Pass only fixed SQL text: every distinct string stays
+// prepared until the transaction ends. It returns nil for a nil receiver
+// (callers that own a one-off transaction) and when preparing fails, so the
+// caller falls back to running query on tx directly, which reports the error.
+func (st *saveEventsStmts) prepared(ctx context.Context, tx *sql.Tx, query string) *sql.Stmt {
+	if st == nil {
+		return nil
+	}
+	if stmt, ok := st.cached[query]; ok {
+		return stmt
+	}
+	stmt, err := tx.PrepareContext(ctx, query)
+	if err != nil {
+		return nil
+	}
+	if st.cached == nil {
+		st.cached = make(map[string]*sql.Stmt, 8)
+	}
+	st.cached[query] = stmt
+	return stmt
+}
+
+func (st *saveEventsStmts) exec(ctx context.Context, tx *sql.Tx, query string, args ...any) (sql.Result, error) {
+	if stmt := st.prepared(ctx, tx, query); stmt != nil {
+		return stmt.ExecContext(ctx, args...)
+	}
+	return tx.ExecContext(ctx, query, args...)
+}
+
+func (st *saveEventsStmts) queryRow(ctx context.Context, tx *sql.Tx, query string, args ...any) *sql.Row {
+	if stmt := st.prepared(ctx, tx, query); stmt != nil {
+		return stmt.QueryRowContext(ctx, args...)
+	}
+	return tx.QueryRowContext(ctx, query, args...)
+}
+
+func (st *saveEventsStmts) query(ctx context.Context, tx *sql.Tx, query string, args ...any) (*sql.Rows, error) {
+	if stmt := st.prepared(ctx, tx, query); stmt != nil {
+		return stmt.QueryContext(ctx, args...)
+	}
+	return tx.QueryContext(ctx, query, args...)
 }
 
 func (st *saveEventsStmts) eventStmt(ctx context.Context, tx *sql.Tx) (*sql.Stmt, error) {
@@ -773,6 +824,7 @@ func (s *Store) SaveEvents(ctx context.Context, events []nostrx.Event) (int, err
 		defer func() { _ = tx.Rollback() }()
 		var stmts saveEventsStmts
 		defer stmts.close()
+		var searchableIDs []string
 		saved := 0
 		for _, item := range prepared {
 			if item.knownDB {
@@ -793,6 +845,9 @@ func (s *Store) SaveEvents(ctx context.Context, events []nostrx.Event) (int, err
 			}
 			if inserted {
 				saved++
+				if isSearchIndexedKind(item.event.Kind) {
+					searchableIDs = append(searchableIDs, item.event.ID)
+				}
 				dirtyReplyRefs = append(dirtyReplyRefs, referenced...)
 				if len(deletedIDs) > 0 {
 					deletedReplySidecarKeys = append(deletedReplySidecarKeys, deletedIDs...)
@@ -804,6 +859,9 @@ func (s *Store) SaveEvents(ctx context.Context, events []nostrx.Event) (int, err
 					dirtyProfilePubkeys = append(dirtyProfilePubkeys, item.event.PubKey)
 				}
 			}
+		}
+		if err := indexSavedNotesTx(ctx, tx, searchableIDs); err != nil {
+			return saved, err
 		}
 		if err := tx.Commit(); err != nil {
 			return saved, err
@@ -829,6 +887,51 @@ func (s *Store) SaveEvents(ctx context.Context, events []nostrx.Event) (int, err
 		s.maybePruneAsync()
 	}
 	return saved, nil
+}
+
+// isSearchIndexedKind reports whether events of kind get a row in events_fts.
+// The delete and update triggers in migrate.go use the same kinds.
+func isSearchIndexedKind(kind int) bool {
+	return kind == nostrx.KindTextNote || kind == nostrx.KindRepost
+}
+
+// indexSavedNotesTx adds the batch's newly inserted notes to events_fts. ids
+// must already be limited to isSearchIndexedKind events. It runs once, as the
+// last write of the transaction, in place of a per-row insert trigger: FTS5
+// writes its pending entries to disk whenever a statement opens a savepoint
+// (the tag and relay upserts both do), so indexing row by row costs one index
+// segment per event instead of one per batch.
+//
+// The rows are read back from events, so a note that a deletion in the same
+// batch removed is not indexed.
+func indexSavedNotesTx(ctx context.Context, tx *sql.Tx, ids []string) error {
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		chunk := ids[start:min(start+chunkSize, len(ids))]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		if _, err := tx.ExecContext(ctx, indexSavedNotesQuery(len(chunk)), args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// indexSavedNotesQuery returns the statement that indexes n notes by event id.
+//
+//   - The primary key is the only filter. Adding `kind IN (...)` makes SQLite
+//     pick a kind index and walk every stored note for each batch.
+//   - ORDER BY rowid: FTS5 also flushes when it is handed a rowid lower than
+//     the previous one.
+//   - OR IGNORE keeps the save working if an older binary sharing this
+//     database re-created the insert trigger and already indexed the row.
+func indexSavedNotesQuery(n int) string {
+	return fmt.Sprintf(`INSERT OR IGNORE INTO events_fts(rowid, content)
+		SELECT rowid, content FROM events
+		WHERE id IN (%s)
+		ORDER BY rowid`, placeholders(n))
 }
 
 func immediateReplyStatNoteIDs(event nostrx.Event) []string {
@@ -933,7 +1036,7 @@ func (s *Store) savePreparedEventTx(ctx context.Context, tx *sql.Tx, stmts *save
 			if len(deletionDirty) > 0 {
 				referenced = append(referenced, deletionDirty...)
 			}
-		} else if err := s.projectEventTx(ctx, tx, event, now); err != nil {
+		} else if err := s.projectEventTx(ctx, tx, stmts, event, now); err != nil {
 			return false, nil, nil, err
 		}
 		if !s.replaceableHistory && nostrx.IsReplaceablePruneSlotKind(event.Kind) {
